@@ -81,7 +81,16 @@ float height_profile(float h, float type) {
 // Kamlyk, MIT License.) uNoiseDetail holds its dice here.
 float dice(vec3 p) { vec3 f = floor(p), w = p - f; return textureLod(uNoiseDetail, (f + w * w * (3.0 - 2.0 * w) + 0.5) / 64.0, 0.0).x; }
 const mat3 kAslant = mat3(0.00, 0.80, 0.60, -0.80, 0.36, -0.48, -0.60, -0.48, 0.64);
+// How small a fold is worth working out: metres, from how far off it is seen.
+// 0: only the cloud's body; below 0: nobody has said, and `detail` decides.
+float gSmall = -1.0;
+float folds(float widest, float most, float otherwise) {
+    if (gSmall < 0.0) return otherwise;
+    if (gSmall == 0.0) return 0.0;
+    return clamp(1.0 + log(widest / gSmall) * 1.3745, 0.0, most);      // each is 2.07 times finer than the last
+}
 float billow(vec3 p, float fine) {
+    if (fine <= 0.0) return 0.5;                                           // what they come to on the whole
     // bent by a wave over a wave, and turned aslant each time: no lattice left to see
     // (gently: bent harder than this the folds are drawn out into hairs)
     p += 0.26 * sin(p.yzx * 1.13 + 1.2 * sin(p.zxy * 0.47 + vec3(0.0, 2.1, 4.2))) + 0.07 * sin(p.zxy * 2.63 + 1.1 * sin(p.xyz * 0.83));
@@ -118,7 +127,7 @@ float vol_density(vec3 air3, float alt, float detail) {
     if (e < 1.0) body = textureLod(uVolN, vec3(a + 0.5, y), 0.0).r;
     if (e > 0.0) body = mix(body, textureLod(uVolF, vec3(b + 0.5, y), 0.0).r, e);
     if (body < -0.72) return 0.0;
-    body += (billow(air3 / uVolH.z + vec3(0.0, -uTime * 0.004, 0.0), mix(3.0, 5.0, detail)) - 0.62) * 2.0;
+    body += (billow(air3 / uVolH.z + vec3(0.0, -uTime * 0.004, 0.0), folds(uVolH.z, 5.5, mix(3.0, 5.0, detail))) - 0.62) * 2.0;
     return gy_thick(body) * smoothstep(0.0, 0.05, y) * smoothstep(1.0, 0.90, y);
 }
 float layer_density(vec3 air3, float alt, vec4 l0, vec4 l1, float top, float unused_, float detail) {
@@ -130,7 +139,7 @@ float layer_density(vec3 air3, float alt, vec4 l0, vec4 l1, float top, float unu
     vec3 q = air3;
     q.xz += uShearDir * u * u * big * 0.8;                       // it leans with the wind
     q = q / (big * 1.15) + vec3(0.0, -uTime * 0.003, 0.0);      // and boils upward
-    body += (billow(q, mix(3.0, 5.5, detail)) - 0.60) * amp;
+    body += (billow(q, folds(big * 1.15, 5.5, mix(3.0, 5.5, detail))) - 0.60) * amp;
     float d = gy_thick(body) * smoothstep(0.0, 0.08, u) * smoothstep(0.03, 0.20, top);
     return d * l1.x * clamp(320.0 / big, 0.18, 1.6);
 }

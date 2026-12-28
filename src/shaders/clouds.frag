@@ -116,12 +116,21 @@ float light_march(vec3 p, vec3 L) {
 #ifdef X_LM
     return 1.0;
 #endif
+#ifdef X_GY
+    float was = gSmall;
+#endif
     float od = 0.0, t = 0.0, dt = 40.0, hf;
     for (int i = 0; i < 6; ++i) {
+#if defined(X_GY) && !defined(X_FULL)
+        gSmall = i < 3 ? max(was, dt * 1.5) : 0.0;     // far through the cloud only its body counts
+#endif
         od += cloud_density(p + L * (t + dt * 0.5), 0.0, hf) * dt;
         t += dt;
         dt *= 1.9;
     }
+#ifdef X_GY
+    gSmall = was;
+#endif
     return od * CLOUD_EXT;
 }
 
@@ -297,6 +306,9 @@ void main() {
 #endif
             // the fine detail fades out with distance rather than stopping
             // at a line, which would ring the camera in a change of tone
+#if defined(X_GY) && !defined(X_FULL)
+            gSmall = max(t * 0.008, 6.0);              // eight pixels of a 1200-line screen
+#endif
             float d = cloud_density(p, smoothstep(70000.0, 10000.0, t), hf);
             // and the deck itself thins away over the last quarter of the
             // march: stopping at the limit leaves its far edge as a hard
