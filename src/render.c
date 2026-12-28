@@ -829,7 +829,7 @@ static void vol_update(Renderer *r, const Frame *f) {
     }
     if (!heaped) { g_vol_on = 0; g_low = *l; g_job.on = 0; have = 0; return; }
     double at[2] = { f->cam_pos.x - f->ws->wind_offset_x, f->cam_pos.z - f->ws->wind_offset_z }, c[2][2];
-    for (int i = 0; i < 2; ++i) for (int a = 0; a < 2; ++a) { double step = VOL_SIZE[i] / 32.0; c[i][a] = floor(at[a] / step + 0.5) * step; }
+    for (int i = 0; i < 2; ++i) for (int a = 0; a < 2; ++a) { double step = VOL_SIZE[1] / 32.0; c[i][a] = floor(at[a] / step + 0.5) * step; }
     int far_off = have && (fabs(at[0] - g_vol_cx[0]) > 18000.0 || fabs(at[1] - g_vol_cz[0]) > 18000.0);
     int other = have && !same_clouds(l, &held), first = !have && r->frame_index <= 1;
     if (far_off || other) have = 0;
@@ -843,7 +843,7 @@ static void vol_update(Renderer *r, const Frame *f) {
     }
     if (g_job.on) {
         /* done well before the next one is wanted */
-        float v = v3_len(g_air_v), within = fminf(1.2f, 2200.f / fmaxf(v, 1.f)); int steps = 2 * (VOL_ROWS + VOL_Y / VOL_SLICES), n = (int)ceilf(steps * fminf(g_air_dt, 0.1f) / within);
+        float v = v3_len(g_air_v), within = fminf(!have || memcmp(l, &held, sizeof held) ? 1.2f : 5.f, 4500.f / fmaxf(v, 1.f)); int steps = 2 * (VOL_ROWS + VOL_Y / VOL_SLICES), n = (int)ceilf(steps * fminf(g_air_dt, 0.1f) / within);
         if (first || far_off) n = steps; else if (n > 12) n = 12;
         while (n-- > 0 && g_job.on) vol_step(r);
         if (!g_job.on) { held = g_job.l; have = 1; }
@@ -1093,7 +1093,7 @@ static void prof_report(void) {
 #define PIC_H 1024
 #define PIC_STRIPS 384
 #define PIC_TAKES 2.5f           /* seconds; less when the eye would leave it behind */
-#define PIC_STRAY 700.f          /* metres it may be from where a picture was taken */
+#define PIC_STRAY 1300.f          /* metres it may be from where a picture was taken */
 static unsigned pic_c[3], pic_d[3], pic_f[3]; static dvec3 pic_eye[3], pic_air[3]; static float pic_time[3], pic_part, pic_turn = PIC_TAKES;
 static int pic_a, pic_b = 1, pic_n = 2, pic_done;            /* shown, going over into, being painted */
 static double pic_was = -1.0, pic_anew;
@@ -1131,13 +1131,13 @@ static void far_paint(Renderer *r, const Frame *f, unsigned p, vec3 sun) {
     /* how much of a picture to paint now: a turn takes PIC_TAKES, longer when the
      * frames are slow, but never so long that the eye strays from it */
     float dt = pic_was < 0.0 ? 0.f : fmaxf((float)(f->time - pic_was), 0.f);
-    float part = clampf(fmaxf(fminf(dt, 1.f / 30.f) / PIC_TAKES, dt * v3_len(g_air_v) / PIC_STRAY), 0.f, 0.25f);
+    float part = clampf(fmaxf(fminf(dt, 1.f / 30.f) / PIC_TAKES, dt * v3_len(g_air_v) / PIC_STRAY), 0.f, 0.06f);
     if (part > 0.f) pic_turn += (dt / part - pic_turn) * 0.1f;
     /* Another sky, another place or another hour at a stroke: the pictures are of
      * something that is no longer there. One new one then stands for both. */
     const Weather *w = f->wx; PicSky now = { sun, g_low.cover, w->mid.cover }, was = pic_sky[pic_b];
     dvec3 off = dv3_sub(dv3_sub(f->cam_pos, f->wind_off), dv3_sub(pic_eye[pic_a], pic_air[pic_a]));
-    int moved = dv3_dot(off, off) > 3500.0 * 3500.0, changed = v3_dot(sun, was.sun) < 0.978f || fabsf(now.low - was.low) > 0.3f || fabsf(now.mid - was.mid) > 0.3f;
+    int moved = dv3_dot(off, off) > 6000.0 * 6000.0, changed = v3_dot(sun, was.sun) < 0.978f || fabsf(now.low - was.low) > 0.3f || fabsf(now.mid - was.mid) > 0.3f;
     double since = f->time - pic_anew;
     if (pic_was < 0.0 || since < 0.0 || (moved && since > 0.4) || (changed && since > 1.5)) {
         /* all of it at once, in pieces the driver will not lose patience with */
