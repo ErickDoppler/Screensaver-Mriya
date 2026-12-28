@@ -430,7 +430,7 @@ uniform vec4 uMist;                 // on, its top, the pass: 1 the coarse far g
 uniform sampler2D uCoarse;
 // Looked down on from higher up there is less of it to look through.
 float thin() { return smoothstep(4500.0, 10500.0, uCamWorld.y); }
-#define kCoarse mix(30000.0, 36000.0, thin())
+#define kCoarse mix(38000.0, 60000.0, thin())      // where the mist is thick enough to hide it
 #define kSlab mix(100000.0, 170000.0, thin())
 float mist_over(float dist) {
     float a = max(dist - 18000.0, 0.0) / mix(30000.0, 62000.0, thin());
