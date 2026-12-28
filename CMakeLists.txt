@@ -86,7 +86,7 @@ set_source_files_properties(${MR_BLOBS_S} PROPERTIES OBJECT_DEPENDS "${MR_MESH};
 # ---------------------------------------------------------------------------
 set(MR_SHADERS
   src/shaders/common.glsl src/shaders/atmosphere.glsl src/shaders/terrain_fn.glsl
-  src/shaders/cloud_fn.glsl
+  src/shaders/front.glsl src/shaders/cloud_fn.glsl
   src/shaders/post.vert src/shaders/blit.frag src/shaders/blur.frag src/shaders/bright.frag
   src/shaders/lut_transmittance.frag src/shaders/lut_multiscatter.frag
   src/shaders/lut_skyview.frag src/shaders/lut_aerial.frag

@@ -34,6 +34,7 @@ void main() {
         }
         float inside = cloud_density(vec3(0.0), 1.0, hf);
         vec2 air = uCamWorld.xz - uAirOffset;
+        pick(air);
         float rain = weather_at(air).a;
         rain *= smoothstep(uLow0.y, uLow0.y * 0.6 + uLow0.x * 0.4, uCamWorld.y);
         rain = max(rain, uRain * step(0.3, inside) * step(uCamWorld.y, uLow0.y));

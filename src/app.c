@@ -772,7 +772,7 @@ static void simulate(App *a, float dt) {
     /* the fans turn with the engines; the contrails are laid behind them */
     a->fan_phase = fmodf(a->fan_phase + dt * 2.f * MR_PI * (0.9f + 1.6f * a->fl.engine_rpm), 2.f * MR_PI * 64.f);
     trails_update(&a->trails, a->elapsed, dt, a->fl.pos, flight_attitude(&a->fl),
-                  dv3(a->ws.wind_offset_x, 0.0, a->ws.wind_offset_z),
+                  dv3(a->ws.wind_offset_x - a->ws.push_x, 0.0, a->ws.wind_offset_z - a->ws.push_z),
                   trails_condensation(a->fl.pos.y, a->ws.cur.humidity) * (1.f - a->ws.passage));
 
     /* captions for whatever just changed */

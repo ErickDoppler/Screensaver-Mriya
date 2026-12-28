@@ -10,9 +10,7 @@ uniform sampler2D uWeatherMap;    // R low cover, G low height, B mid cover, A r
 uniform vec2  uAirOffset;         // how far the air mass has drifted
 uniform vec2  uWMCenter;          // weather map centre, air-mass metres
 uniform float uWMSize;            // weather map side, metres
-uniform vec4  uLow0, uLow1;       // base, top, cover, type | density, scale km, erosion, -
-uniform vec4  uMid0, uMid1;
-uniform float uRain;              // rain / snow intensity, 0..1
+// the layers themselves come from front.glsl: pick(air) first
 uniform float uTime;
 uniform vec2  uShearDir;          // where the anvils are blown
 
@@ -110,27 +108,23 @@ vec2 gy_bulge(vec3 air3, float big) {
 // From the edge in, thin at first: a cloud has no skin. `body` is how deep in it is.
 float gy_thick(float body) { float s = saturate(body); return s * s * (1.9 - 0.9 * s); }
 float gy_amp(float type) { return mix(0.95, 1.9, smoothstep(0.10, 0.60, type)); }
-uniform sampler3D uVolN, uVolF;     // how deep in a head of cloud, near and fine, far and coarse
-uniform vec4 uVolC, uVolH;          // their middles; foot, height, metres of a fold, how much has melted
+uniform sampler3D uVolNA, uVolFA, uVolNB, uVolFB;     // how deep in a head of cloud, near and fine, far and coarse; the old sky's, the new
+uniform vec4 uVolCA, uVolHA, uVolCB, uVolHB;          // their middles; foot, height, metres of a fold
 float vol_density(vec3 air3, float alt, float detail) {
-    float y = (alt - uVolH.x) / uVolH.y;
-    if (y <= 0.0 || y >= 1.0) return 0.0;
-    vec2 a = (air3.xz - uVolC.xy) / 46080.0, b = (air3.xz - uVolC.zw) / 184320.0;
+    vec4 H = gNew ? uVolHB : uVolHA, C = gNew ? uVolCB : uVolCA;
+    float y = (alt - H.x) / H.y;
+    if (y <= 0.0 || y >= 1.0 || gMelt >= 0.999) return 0.0;
+    vec2 a = (air3.xz - C.xy) / 46080.0, b = (air3.xz - C.zw) / 184320.0;
     float e = smoothstep(0.42, 0.48, max(abs(a.x), abs(a.y))), body = 0.0;
-    if (e < 1.0) body = textureLod(uVolN, vec3(a + 0.5, y), 0.0).r;
-    if (e > 0.0) body = mix(body, textureLod(uVolF, vec3(b + 0.5, y), 0.0).r, e);
-    // Coming and going they melt where they stand, from the edge in, and not
-    // all together: a slow wave across the sky takes some before the others.
-    if (uVolH.w > 0.0) {
-        float turn = 0.5 + 0.25 * (sin(air3.x * 0.00041 + 2.1 * sin(air3.z * 0.00017)) + sin(air3.z * 0.00037 + 1.7 * sin(air3.x * 0.00023) + 1.3));
-        body -= clamp(uVolH.w * 1.7 - 0.7 * turn, 0.0, 1.0) * 1.9;
-    }
+    if (e < 1.0) body = gNew ? textureLod(uVolNB, vec3(a + 0.5, y), 0.0).r : textureLod(uVolNA, vec3(a + 0.5, y), 0.0).r;
+    if (e > 0.0) body = mix(body, gNew ? textureLod(uVolFB, vec3(b + 0.5, y), 0.0).r : textureLod(uVolFA, vec3(b + 0.5, y), 0.0).r, e);
+    body -= gMelt * 1.9;                                        // where the front is they shrink to nothing, and grow out of it
     if (body < -0.72) return 0.0;
-    body += (billow(air3 / uVolH.z + vec3(0.0, -uTime * 0.004, 0.0), folds(uVolH.z, 5.5, mix(3.0, 5.0, detail))) - 0.62) * 2.0;
+    body += (billow(air3 / H.z + vec3(0.0, -uTime * 0.004, 0.0), folds(H.z, 5.5, mix(3.0, 5.0, detail))) - 0.62) * 2.0;
     return gy_thick(body) * smoothstep(0.0, 0.05, y) * smoothstep(1.0, 0.90, y);
 }
 float layer_density(vec3 air3, float alt, vec4 l0, vec4 l1, float top, float unused_, float detail) {
-    if (l1.w > 0.5) return vol_density(air3, alt, detail) * l1.x * clamp(330.0 / uVolH.z, 0.14, 0.9);
+    if (l1.w > 0.5) return vol_density(air3, alt, detail) * l1.x * clamp(330.0 / (gNew ? uVolHB.z : uVolHA.z), 0.14, 0.9);
     float H = l0.y - l0.x, u = (alt - l0.x) / H;
     if (top < 0.03 || u < 0.0 || u > 1.5) return 0.0;
     float big = gy_big(l0, l1), amp = gy_amp(l0.w) * mix(0.45, 1.0, smoothstep(0.06, 0.40, top)), body = min((top - u) * H / big, 1.1);
@@ -147,6 +141,7 @@ float layer_density(vec3 air3, float alt, vec4 l0, vec4 l1, float top, float unu
 float cloud_density(vec3 prel, float detail, out float hfrac) {
     float alt = altitude_of(prel);
     vec2 air = uCamWorld.xz + prel.xz - uAirOffset;
+    pick(air);
     vec3 air3 = vec3(air.x, alt, air.y);
     { float big = gy_big(uLow0, uLow1), side = gy_side(uLow0, big);
       if (uLow1.w < 0.5 && side > 0.0 && alt > uLow0.x && alt < uLow0.y * 1.3) air += gy_bulge(air3, big) * side * smoothstep(0.0, 0.12, (alt - uLow0.x) / (uLow0.y - uLow0.x)); }
@@ -161,10 +156,11 @@ float cloud_density(vec3 prel, float detail, out float hfrac) {
 // Rain (or snow) falling out of the base of the low layer: thin, grey,
 // visible as curtains against the light.
 float rain_density(vec3 prel) {
-    if (uRain <= 0.0) return 0.0;
+    if (max(uRainAB.x, uRainAB.y) <= 0.0) return 0.0;
     float alt = altitude_of(prel);
-    if (alt > uLow0.x + 200.0) return 0.0;
     vec2 air = uCamWorld.xz + prel.xz - uAirOffset;
+    pick(air);
+    if (uRain <= 0.0 || alt > uLow0.x + 200.0) return 0.0;
     // rain falls and the wind leans the shafts
     float lean = (uLow0.x - alt) * 0.25;
     vec4 w = weather_at(air + uShearDir * lean);

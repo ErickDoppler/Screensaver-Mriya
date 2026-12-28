@@ -20,7 +20,6 @@ typedef struct CloudLayer {
     float density;        /* extinction multiplier */
     float scale_km;       /* horizontal size of the cloud features */
     float erosion;        /* how much the detail noise eats the edges (0..1) */
-    float full;           /* its cover when it is all there: cover is less while it comes or goes */
 } CloudLayer;
 
 typedef struct Weather {
@@ -56,6 +55,10 @@ typedef struct Weather {
     float alt_lo, alt_hi;
 } Weather;
 
+/* What of the weather hangs in the sky and has its place there. */
+typedef struct Sky { CloudLayer low, mid; float rain; } Sky;
+#define FRONT_HALF 20000.f            /* metres from a front's middle to where the sky is all there */
+
 typedef struct WeatherState {
     int     kind;                     /* the scenario showing (or arriving) */
     Weather cur;                      /* what is being drawn */
@@ -90,6 +93,17 @@ typedef struct WeatherState {
     /* aurora and cloud drift clocks */
     float   time;
     double  wind_offset_x, wind_offset_z;   /* how far the air mass has moved */
+    double  push_x, push_z;                 /* .. of that, by fronts: contrails are not carried by those */
+    /* The clouds do not change from one kind into another: the new ones come in
+     * from ahead behind a front, the old are carried off before it. */
+    Sky     sky[2];                   /* the one there is, and the one coming in */
+    int     front;                    /* there is one */
+    float   front_t, front_len;       /* 0..1 across the sky; seconds it takes */
+    double  front_dx, front_dz;       /* which way it goes */
+    double  front_edge;               /* how far along that it has come, air-mass metres */
+    int     sky_cuts;                 /* counts skies changed at a stroke, out of sight */
+    double  head_x, head_z;           /* which way the aircraft goes */
+    dvec3   ac_was;
 } WeatherState;
 
 void weather_init(WeatherState *w, const Settings *s, unsigned seed, int first);

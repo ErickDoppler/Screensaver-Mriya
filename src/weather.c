@@ -13,7 +13,7 @@
 
 static CloudLayer layer(float base, float top, float cover, float type,
                         float density, float scale_km, float erosion) {
-    CloudLayer c = { base, top, cover, type, density, scale_km, erosion, cover };
+    CloudLayer c = { base, top, cover, type, density, scale_km, erosion };
     return c;
 }
 
@@ -371,31 +371,6 @@ static float lerpa(float a, float b, float t) {       /* degrees, the short way 
     return a + d * t;
 }
 
-static CloudLayer lerp_layer(CloudLayer a, CloudLayer b, float t) {
-    /* a layer that is not there has no height: it grows where the other is */
-    if (a.cover <= 0.f) { CloudLayer z = b; z.cover = 0.f; a = z; }
-    if (b.cover <= 0.f) { CloudLayer z = a; z.cover = 0.f; b = z; }
-    /* Clouds of another size or another height are other clouds. Drawn out from
-     * the one into the other they would race across the sky, their spacing
-     * growing under them: so the old ones thin away first, and the new gather. */
-    if (fabsf(a.scale_km - b.scale_km) > 0.02f || fabsf(a.base - b.base) > 50.f || fabsf(a.top - b.top) > 100.f ||
-        fabsf(a.type - b.type) > 0.05f || fabsf(a.full - b.full) > 0.02f) {
-        CloudLayer z = t < 0.5f ? a : b;
-        z.cover *= fabsf(1.f - 2.f * t);
-        return z;
-    }
-    CloudLayer c;
-    c.base = lerpf(a.base, b.base, t);
-    c.top = lerpf(a.top, b.top, t);
-    c.cover = lerpf(a.cover, b.cover, t);
-    c.type = lerpf(a.type, b.type, t);
-    c.density = lerpf(a.density, b.density, t);
-    c.scale_km = lerpf(a.scale_km, b.scale_km, t);
-    c.erosion = lerpf(a.erosion, b.erosion, t);
-    c.full = lerpf(a.full, b.full, t);
-    return c;
-}
-
 static void lerp_weather(Weather *o, const Weather *a, const Weather *b, float t) {
     *o = t < 0.5f ? *a : *b;                 /* the discrete fields */
 #define L(f) o->f = lerpf(a->f, b->f, t)
@@ -409,8 +384,7 @@ static void lerp_weather(Weather *o, const Weather *a, const Weather *b, float t
     o->sun_azim = lerpa(a->sun_azim, b->sun_azim, t);
     o->moon_azim = lerpa(a->moon_azim, b->moon_azim, t);
     o->wind_dir = lerpa(a->wind_dir, b->wind_dir, t);
-    o->low = lerp_layer(a->low, b->low, t);
-    o->mid = lerp_layer(a->mid, b->mid, t);
+    /* the clouds have their own way of changing: see front_step */
 }
 
 /* The ground part way through a change: the old ground, blended towards the
@@ -422,6 +396,55 @@ static void blend_terrain(TerrainParams *o, const TerrainParams *a, const Terrai
     o->biome_mix = t;
 }
 
+static Sky sky_of(const Weather *x) { Sky s = { x->low, x->mid, fmaxf(x->rain, x->snow) }; return s; }
+static int same_layer(const CloudLayer *a, const CloudLayer *b) {
+    if (a->cover <= 0.f && b->cover <= 0.f) return 1;
+    return fabsf(a->base - b->base) < 60.f && fabsf(a->top - b->top) < 120.f && fabsf(a->cover - b->cover) < 0.05f &&
+           fabsf(a->type - b->type) < 0.05f && fabsf(a->scale_km - b->scale_km) < 0.05f && fabsf(a->density - b->density) < 0.15f;
+}
+static int same_sky(const Sky *a, const Sky *b) { return same_layer(&a->low, &b->low) && same_layer(&a->mid, &b->mid) && fabsf(a->rain - b->rain) < 0.1f; }
+static void sky_cut(WeatherState *w) { w->sky[0] = sky_of(&w->next); w->front = 0; w->sky_cuts++; }
+
+#define FRONT_TAKES       60.f        /* seconds for the clouds to change over, horizon to horizon */
+#define FRONT_TAKES_QUICK 36.f        /* any sooner and they are seen to pop */
+#define FRONT_REACH       112000.f    /* metres off that it comes up, and goes out of sight */
+#define FRONT_CARRIES     17000.f     /* metres that it moves the clouds themselves */
+static void front_step(WeatherState *w, float dt, dvec3 ac) {
+    double mx = ac.x - w->ac_was.x, mz = ac.z - w->ac_was.z, m = sqrt(mx * mx + mz * mz);
+    if (m > 1e-3 && m < 5000.0) { w->head_x = mx / m; w->head_z = mz / m; }
+    w->ac_was = ac;
+    Sky want = sky_of(&w->next);
+    if (!w->front && w->passage_dir <= 0 && !same_sky(&want, &w->sky[0])) {
+        w->sky[1] = want; w->front = 1;
+        w->front_len = w->quick ? FRONT_TAKES_QUICK : FRONT_TAKES;
+        w->front_t = -1.5f / w->front_len;                        /* a moment to make the clouds in */
+        /* from ahead, and somewhat aslant */
+        double hx = w->head_x, hz = w->head_z; if (hx == 0.0 && hz == 0.0) hz = -1.0;
+        double a = (w->sky_cuts + w->arrived) % 2 ? 0.5 : -0.5;
+        w->front_dx = -(hx * cos(a) - hz * sin(a)); w->front_dz = -(hx * sin(a) + hz * cos(a));
+    }
+    int s = 0; float all = 1.f;
+    if (w->front) {
+        /* one more change asked for meanwhile: this one makes way */
+        float dq = dt / w->front_len * (same_sky(&want, &w->sky[1]) ? 1.f : 1.6f);
+        w->front_t += dq;
+        float t = clampf(w->front_t, 0.f, 1.f), u = 2.f * t - 1.f;
+        /* quick where it is far off, slow as it goes over */
+        double e = FRONT_REACH * (0.38 * u + 0.62 * u * u * u);
+        if (w->front_t > 0.f) {
+            double go = 2.0 * FRONT_CARRIES * sin(MR_PI * t) * sin(MR_PI * t) * dq;
+            w->wind_offset_x += w->front_dx * go; w->wind_offset_z += w->front_dz * go;
+            w->push_x += w->front_dx * go; w->push_z += w->front_dz * go;
+        }
+        w->front_edge = (ac.x - w->wind_offset_x) * w->front_dx + (ac.z - w->wind_offset_z) * w->front_dz + e;
+        s = e > 0.0; all = smoothstepf(0.f, 1.f, (float)fabs(e) / FRONT_HALF);
+        if (w->front_t >= 1.f) { w->sky[0] = w->sky[1]; w->front = 0; s = 0; all = 1.f; }
+    }
+    /* what of it is here, for whoever asks what the aircraft is flying through */
+    w->cur.low = w->sky[s].low; w->cur.mid = w->sky[s].mid;
+    w->cur.low.cover *= all; w->cur.mid.cover *= all;
+}
+
 void weather_set(WeatherState *w, int kind) {
     w->kind = kind;
     w->last_kind = kind;
@@ -431,6 +454,7 @@ void weather_set(WeatherState *w, int kind) {
     w->passage = 0.f;
     w->passage_dir = 0;
     w->since_change = 0.f;
+    sky_cut(w);
     w->wblend = w->tblend = 1.f;
     ground_for(w, &w->cur, &w->terrain);
     w->t_from = w->t_to = w->terrain;
@@ -505,6 +529,7 @@ void weather_next_place(WeatherState *w) {
     if (w->passage_dir > 0) return;
     /* the same weather over somewhere else: only the ground is dealt again */
     Weather next = w->cur;
+    next.low = w->next.low; next.mid = w->next.mid;
     int biome = rng_int(&w->rng, BIOME_COUNT);
     next.biome = biome;
     w->from = w->cur;
@@ -574,6 +599,7 @@ int weather_update(WeatherState *w, const Settings *s, float dt, dvec3 ac) {
             w->cur = w->next;
             w->terrain = w->t_to;
             w->terrain_changed = 1;
+            sky_cut(w);
             w->passage_dir = -1;
             w->arrived++;
             dealt |= 2;                             /* place the aircraft now */
@@ -609,6 +635,8 @@ int weather_update(WeatherState *w, const Settings *s, float dt, dvec3 ac) {
                      terrain_biome_name(w->cur.biome));
         }
     }
+
+    front_step(w, dt, ac);
 
     /* Lightning: a Poisson process at the scenario's rate. Each flash is a
      * few return strokes in quick succession, which is what makes real

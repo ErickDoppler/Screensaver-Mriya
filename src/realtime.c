@@ -158,12 +158,12 @@ static void make_weather(const Live *l, double lat, double lon, Weather *w) {
     float low = (float)(l->low / 100.0), mid = (float)(l->mid / 100.0), high = (float)(l->high / 100.0);
     if (low > 0.02f && w->low.top <= w->low.base) { w->low.base = 1200.f; w->low.top = 2400.f; }
     if (low > 0.02f && w->low.cover <= 0.f) { w->low.type = 0.4f; w->low.density = 1.f; w->low.scale_km = 2.f; w->low.erosion = 0.5f; }
-    w->low.cover = low * 0.92f; w->low.full = w->low.cover;
+    w->low.cover = low * 0.92f;
     if (mid > 0.02f && w->mid.cover <= 0.f) {
         w->mid.base = 4300.f; w->mid.top = 5300.f; w->mid.type = 0.2f;
         w->mid.density = 0.8f; w->mid.scale_km = 3.f; w->mid.erosion = 0.55f;
     }
-    w->mid.cover = mid * 0.85f; w->mid.full = w->mid.cover;
+    w->mid.cover = mid * 0.85f;
     w->cirrus_cover = high * 0.8f;
     /* what falls, and the wind aloft (a little over twice the surface wind) */
     w->rain = (float)fmin(l->rain / 6.0, 1.0);
