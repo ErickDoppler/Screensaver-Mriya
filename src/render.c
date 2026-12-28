@@ -780,7 +780,7 @@ static const char *VOL_F = "in vec2 vP; flat in vec4 vH; uniform vec4 uV; unifor
 " float y = (uV.y - vH.z) / (vH.w * 1.15); o = vec4(1.0 - sqrt(dot(vP, vP) + y * y)); }\n";
 static void vol_update(Renderer *r, const Frame *f) {
     const Weather *w = f->wx; const CloudLayer *l = &w->low; float H = l->top - l->base, L = l->scale_km * 1600.f;
-    g_vol_on = g_gy && l->cover > 0.f && l->type >= 0.45f; if (!g_vol_on) return;
+    g_vol_on = g_gy && l->cover > 0.f && l->type >= 0.45f; if (!g_gy) return;
     if (!g_vol_p) {
         const char *vs[] = { shader_common_glsl, VOL_V }, *fs[] = { shader_common_glsl, VOL_F }; g_vol_p = render_program(vs, 2, fs, 2, "vol");
         glActiveTexture(GL_TEXTURE9); glGenTextures(2, g_vol);
@@ -789,6 +789,8 @@ static void vol_update(Renderer *r, const Frame *f) {
             glTexParameteri(GL_TEXTURE_3D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE); glTexParameteri(GL_TEXTURE_3D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE); glTexParameteri(GL_TEXTURE_3D, GL_TEXTURE_WRAP_R, GL_CLAMP_TO_EDGE); }
         glGenFramebuffers(1, &g_vol_f); glGenBuffers(1, &g_vol_vbo); glGenVertexArrays(1, &g_vol_vao);
     }
+    /* the tables are there even when nothing fills them: a sampler must not be left hanging */
+    if (!g_vol_on) return;
     double ax = f->cam_pos.x - f->ws->wind_offset_x, az = f->cam_pos.z - f->ws->wind_offset_z; float key[24]; memset(key, 0, sizeof key); memcpy(key, l, sizeof *l);
     int same = !memcmp(key, g_vol_key, sizeof key); memcpy(g_vol_key, key, sizeof key);
     g_vol_big = L * 0.30f * 0.50f * 1.55f; g_vol_y0 = l->base; g_vol_h = H * 1.35f;

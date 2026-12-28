@@ -83,7 +83,8 @@ float dice(vec3 p) { vec3 f = floor(p), w = p - f; return textureLod(uNoiseDetai
 const mat3 kAslant = mat3(0.00, 0.80, 0.60, -0.80, 0.36, -0.48, -0.60, -0.48, 0.64);
 float billow(vec3 p, float fine) {
     // bent by a wave over a wave, and turned aslant each time: no lattice left to see
-    p += 0.42 * sin(p.yzx * 1.31 + 1.6 * sin(p.zxy * 0.47 + vec3(0.0, 2.1, 4.2))) + 0.21 * sin(p.zxy * 2.63 + 1.4 * sin(p.xyz * 0.83));
+    // (gently: bent harder than this the folds are drawn out into hairs)
+    p += 0.26 * sin(p.yzx * 1.13 + 1.2 * sin(p.zxy * 0.47 + vec3(0.0, 2.1, 4.2))) + 0.07 * sin(p.zxy * 2.63 + 1.1 * sin(p.xyz * 0.83));
     float s = 0.0, a = 0.5, all = 0.0;
     for (int i = 0; i < 6; ++i) {
         float w = saturate(fine - float(i));
@@ -119,7 +120,7 @@ float layer_density(vec3 air3, float alt, vec4 l0, vec4 l1, float top, float unu
     if (l1.w > 0.5) return vol_density(air3, alt, detail) * l1.x * clamp(330.0 / uVolH.z, 0.14, 0.9);
     float H = l0.y - l0.x, u = (alt - l0.x) / H;
     if (top < 0.03 || u < 0.0 || u > 1.5) return 0.0;
-    float big = gy_big(l0, l1), amp = gy_amp(l0.w), body = min((top - u) * H / big, 1.1);
+    float big = gy_big(l0, l1), amp = gy_amp(l0.w) * mix(0.45, 1.0, smoothstep(0.06, 0.40, top)), body = min((top - u) * H / big, 1.1);
     if (body < -0.40 * amp) return 0.0;
     vec3 q = air3;
     q.xz += uShearDir * u * u * big * 0.8;                       // it leans with the wind
