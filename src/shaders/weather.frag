@@ -105,8 +105,77 @@ float coverage(vec2 air, float cover, float type, float scale_km, float salt) {
     return c;
 }
 
+#ifdef X_GY
+// --- clouds as The Graveyard builds them -------------------------------------
+// Each cloud is its own: a handful of heads of cloud, one grown out of another,
+// every one thrown with its own dice. What is kept here is how high they reach
+// over each spot; the folds on them are cloud_fn.glsl's.
+
+// A random wave over a random wave: trains of no common length or heading, the
+// crests of each bent by two more. Nothing in it comes round again.
+float waves(vec2 p, float len, float salt) {
+    float v = 0.0, a = 1.0, all = 0.0, turn = salt * 1.71 + uSeedW;
+    for (int i = 0; i < 6; ++i) {
+        float fi = float(i), l = len * (0.78 + 0.44 * fract(sin(salt * 12.9 + fi * 78.2) * 43758.5));
+        vec2 d = vec2(cos(turn), sin(turn)), e = vec2(-d.y, d.x);
+        float bend = 1.7 * sin(dot(p, e) / (l * 1.37) * 6.2831853 + fi * 5.1 + salt)
+                   + 1.3 * sin(dot(p, d * 0.6 + e * 0.8) / (l * 2.71) * 6.2831853 + fi * 2.3 - salt);
+        v += a * sin(dot(p, d) / l * 6.2831853 + bend + fi * 1.9 + salt * 3.0);
+        all += a, a *= 0.74, len *= 0.617, turn += 2.39996 + 0.31 * fi;
+    }
+    return v / all;
+}
+float smax(float a, float b, float k) { float h = saturate(0.5 + 0.5 * (a - b) / k); return mix(b, a, h) + k * h * (1.0 - h); }
+// One field of clouds, L metres to each at the most: 0 .. 1, how high over the base.
+float heads(vec2 p, float L, float cover, float type, int salt) {
+    float turn = float(salt) * 1.13 + 0.4;
+    p = mat2(cos(turn), sin(turn), -sin(turn), cos(turn)) * p / L;
+    vec2 c0 = floor(p);
+    float top = 0.0;
+    for (int y = -1; y <= 1; ++y) for (int x = -1; x <= 1; ++x) {
+        ivec2 c = ivec2(c0) + ivec2(x, y);
+        float grown = smoothstep(0.0, 0.30, cover * 1.25 - hash2i(c + ivec2(salt * 131, 7)));   // (it swells as the sky fills)
+        if (grown <= 0.0) continue;
+        vec2 at = vec2(c) + 0.12 + 0.76 * vec2(hash2i(c + ivec2(17, salt * 71)), hash2i(c * 3 + ivec2(salt * 37, 5))) - p;
+        float R = (0.40 + 0.38 * hash2i(c + ivec2(salt * 53, 91))) * grown;
+        if (dot(at, at) > R * R * 2.6) continue;
+        float own = hash2i(c + ivec2(29, salt * 13)), tall = mix(mix(0.62, 1.0, own), mix(0.34, 1.0, own * own), smoothstep(0.35, 0.75, type)) * (0.55 + 0.45 * grown);
+        for (int k = 0; k < 7; ++k) {
+            float r1 = hash2i(c * 7 + ivec2(k, salt)), r2 = hash2i(c * 5 + ivec2(salt, k * 3 + 1)), a = float(k) * 2.39996 + 6.2831853 * own;
+            vec2 h = at + (k == 0 ? vec2(0.0) : vec2(cos(a), sin(a)) * R * (0.34 + 0.52 * r1));
+            float rad = R * (k == 0 ? 0.62 : mix(0.26, 0.52, r2)), high = tall * (k == 0 ? 1.0 : mix(0.34, 0.90, r2 * r1 + 0.3 * r1)), q = 1.0 - dot(h, h) / (rad * rad);
+            if (q > 0.0) top = smax(top, high * sqrt(q), 0.05);
+        }
+    }
+    return top;
+}
+float bodies(vec2 air, float cover, float type, float scale_km, float salt) {
+    if (cover <= 0.0) return 0.0;
+    float L = scale_km * 1600.0;
+    // everything is carried about, by long waves and by short ones over them
+    vec2 p = air + vec2(waves(air, 31000.0, salt + 1.0), waves(air, 27000.0, salt + 5.0)) * 5200.0;
+    p += vec2(waves(p, L * 3.3, salt + 9.0), waves(p, L * 2.9, salt + 14.0)) * L * 0.42;
+    float open_ = 4.0 * cover * (1.0 - cover);
+    float c = saturate(cover + waves(p, 52000.0, salt + 21.0) * (0.10 + 0.45 * open_));
+    int s = int(salt) * 3 + 1;
+    float top = heads(p, L, c, type, s);
+    top = smax(top, heads(p + 911.0, L * 0.47, c * 0.85, type, s + 1) * mix(0.72, 0.45, smoothstep(0.3, 0.8, type)), 0.05);
+    // where the sky is nearly full they stand in a deck of their own making
+    float fill = smoothstep(0.52, 0.88, c);
+    if (fill > 0.0) {
+        float roll = 0.5 + 0.5 * waves(p, L * 2.1, salt + 33.0), swell = 0.5 + 0.5 * waves(p, 17000.0, salt + 40.0);
+        top = smax(top, fill * (0.26 + 0.24 * roll + 0.26 * swell), 0.10);
+    }
+    return saturate(top);
+}
+#endif
 void main() {
     vec2 air = uWMCenter + (vUV - 0.5) * uWMSize;
+#ifdef X_GY
+    float low_ = bodies(air, uLow0.z, uLow0.w, uLow1.y, 0.0), mid_ = bodies(air, uMid0.z, uMid0.w, uMid1.y, 7.0);
+    frag = vec4(low_, 0.0, mid_, uRain * smoothstep(0.30, 0.62, low_) * (0.8 + 0.2 * waves(air, 5000.0, 3.0)));
+    return;
+#endif
     float low = coverage(air, uLow0.z, uLow0.w, uLow1.y, 0.0);
     float mid = coverage(air, uMid0.z, uMid0.w, uMid1.y, 37.0);
     // How tall each cloud grows: cloud by cloud, and over the mesoscale too,

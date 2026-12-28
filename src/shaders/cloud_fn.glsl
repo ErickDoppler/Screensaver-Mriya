@@ -74,6 +74,39 @@ float height_profile(float h, float type) {
     return mix(mix(stratus, cumulus, a), cb, b);
 }
 
+#ifdef X_GY
+// --- clouds as The Graveyard builds them -------------------------------------
+// The map says how high the heads reach; the ridges of the noise, folded up into
+// heaps, make cloud of them. (After The Graveyard, Copyright (c) 2026 Andrii
+// Kamlyk, MIT License.) uNoiseDetail holds its dice here.
+float dice(vec3 p) { vec3 f = floor(p), w = p - f; return textureLod(uNoiseDetail, (f + w * w * (3.0 - 2.0 * w) + 0.5) / 64.0, 0.0).x; }
+const mat3 kAslant = mat3(0.00, 0.80, 0.60, -0.80, 0.36, -0.48, -0.60, -0.48, 0.64);
+float billow(vec3 p, float fine) {
+    // bent by a wave over a wave, and turned aslant each time: no lattice left to see
+    p += 0.42 * sin(p.yzx * 1.31 + 1.6 * sin(p.zxy * 0.47 + vec3(0.0, 2.1, 4.2))) + 0.21 * sin(p.zxy * 2.63 + 1.4 * sin(p.xyz * 0.83));
+    float s = 0.0, a = 0.5, all = 0.0;
+    for (int i = 0; i < 6; ++i) {
+        float w = saturate(fine - float(i));
+        s += a * (w > 0.0 ? mix(0.5, 1.0 - abs(2.0 * dice(p) - 1.0), w) : 0.5);
+        all += a, p = kAslant * p * 2.07 + 17.1, a *= 0.52;
+    }
+    return s / all;
+}
+float gy_big(vec4 l0, vec4 l1) { return clamp(min((l0.y - l0.x) * 0.50, l1.y * 1600.0 * 0.34), 120.0, 2600.0); }
+float gy_amp(float type) { return mix(0.95, 1.9, smoothstep(0.10, 0.60, type)); }
+float layer_density(vec3 air3, float alt, vec4 l0, vec4 l1, float top, float unused_, float detail) {
+    float H = l0.y - l0.x, u = (alt - l0.x) / H;
+    if (top < 0.03 || u < 0.0 || u > 1.5) return 0.0;
+    float big = gy_big(l0, l1), amp = gy_amp(l0.w), body = min((top - u) * H / big, 1.1);
+    if (body < -0.40 * amp) return 0.0;
+    vec3 q = air3;
+    q.xz += uShearDir * u * u * big * 0.8;                       // it leans with the wind
+    q = q / (big * 1.15) + vec3(0.0, -uTime * 0.003, 0.0);      // and boils upward
+    body += (billow(q, mix(3.0, 5.5, detail)) - 0.60) * amp;
+    float d = saturate(body * mix(3.5, 6.0, l0.w)) * smoothstep(0.0, 0.05, u) * smoothstep(0.03, 0.14, top);
+    return d * l1.x * clamp(320.0 / big, 0.18, 1.6);
+}
+#else
 // `detail` is how much of the fine erosion to apply, 0 to 1: a hard switch
 // between on and off draws a visible ring round the camera where the tone
 // changes, so it is faded with distance instead.
@@ -154,6 +187,7 @@ float layer_density(vec3 air3, float alt, vec4 l0, vec4 l1, float cover_map,
     return shape * l1.x * 2.2;
 }
 
+#endif
 // Density at a camera-relative point. `detail` 0 is the cheap version the
 // light march uses; between 0 and 1 the fine erosion fades in.
 float cloud_density(vec3 prel, float detail, out float hfrac) {
