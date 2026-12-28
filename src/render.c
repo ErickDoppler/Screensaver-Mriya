@@ -780,8 +780,8 @@ static int vol_field(const CloudLayer *l, double cx, double cz, float reach, dou
 }
 static const char *VOL_V = "layout(location = 0) in vec4 aH; uniform vec4 uV; uniform vec2 uO; out vec2 vP; flat out vec4 vH;\n"   /* uV: 1/half size, slice height, reach in radii, map mode */
 "void main(){ vec2 c = vec2(gl_VertexID & 1, gl_VertexID >> 1) * 2.0 - 1.0; vP = c * uV.z; vH = aH; gl_Position = vec4((aH.xy + uO + c * aH.w * uV.z) * uV.x, 0.0, 1.0); }\n";
-static const char *VOL_F = "in vec2 vP; flat in vec4 vH; uniform vec4 uV; uniform vec2 uW; uniform vec3 uMap; out vec4 o;\n"
-"void main(){ if (uV.w > 0.5) { pick(uMap.xy + (gl_FragCoord.xy / 512.0 - 0.5) * 184320.0); if (gNew != (uMap.z > 0.5)) discard; float d = dot(vP, vP); if (d > uV.z * uV.z) discard; o = vec4((vH.z + vH.w * 1.15 * 1.72) * uW.x, 0.0, 0.0, uW.y * (1.0 - gMelt) * smoothstep(1.15, 0.6, sqrt(d)) * smoothstep(0.12, 0.35, vH.z * uW.x)); return; }\n"
+static const char *VOL_F = "in vec2 vP; flat in vec4 vH; uniform vec4 uV; uniform vec2 uW; uniform vec4 uMap; out vec4 o;\n"
+"void main(){ if (uV.w > 0.5) { pick(uMap.xy + gl_FragCoord.xy * uMap.w); if (gNew != (uMap.z > 0.5)) discard; float d = dot(vP, vP); if (d > uV.z * uV.z) discard; o = vec4((vH.z + vH.w * 1.15 * 1.72) * uW.x, 0.0, 0.0, uW.y * (1.0 - gMelt) * smoothstep(1.15, 0.6, sqrt(d)) * smoothstep(0.12, 0.35, vH.z * uW.x)); return; }\n"
 " float y = (uV.y - vH.z) / (vH.w * 1.15); o = vec4(1.0 - sqrt(dot(vP, vP) + y * y)); }\n";
 static unsigned vol_table(void) {
     unsigned t; glActiveTexture(GL_TEXTURE9); glGenTextures(1, &t); glBindTexture(GL_TEXTURE_3D, t);
@@ -882,7 +882,7 @@ static void vol_update(Renderer *r, const Frame *f) {
 static void vol_splat(Renderer *r, const Frame *f, float mx, float mz) {
     for (int i = 0; i < 2; ++i) {
         const CloudSet *q = &g_set[i]; if (!q->on || !q->have || !q->nfar) continue;
-        glUseProgram(g_vol_p); glBindVertexArray(g_vol_vao); glBindBuffer(GL_ARRAY_BUFFER, q->far_vbo); glEnable(GL_BLEND); glBlendEquation(GL_MAX); set_front(g_vol_p, f->ws, 0.f); u3f(g_vol_p, "uMap", mx, mz, i ? 1.f : 0.f);
+        glUseProgram(g_vol_p); glBindVertexArray(g_vol_vao); glBindBuffer(GL_ARRAY_BUFFER, q->far_vbo); glEnable(GL_BLEND); glBlendEquation(GL_MAX); set_front(g_vol_p, f->ws, 0.f); u4f(g_vol_p, "uMap", mx - WEATHER_SIZE * 0.5f, mz - WEATHER_SIZE * 0.5f, i ? 1.f : 0.f, WEATHER_SIZE / WEATHER_N);
         glEnableVertexAttribArray(0); glVertexAttribDivisor(0, 1); glVertexAttribPointer(0, 4, GL_FLOAT, GL_FALSE, 16, (void *)0); u2f(g_vol_p, "uO", (float)(q->cx[1] - mx), (float)(q->cz[1] - mz));
         u4f(g_vol_p, "uV", 2.f / WEATHER_SIZE, 0.f, 1.8f, 1.f); u2f(g_vol_p, "uW", 1.f / (q->low.top - q->low.base), f->ws->sky[i].rain); glDrawArraysInstanced(GL_TRIANGLE_STRIP, 0, 4, q->nfar);
         glDisable(GL_BLEND); glBlendEquation(GL_FUNC_ADD); glBindVertexArray(r->vao);
