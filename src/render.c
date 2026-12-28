@@ -651,6 +651,34 @@ static vec3 ground_albedo(const Weather *w) {
     return v3(a, a, a * 0.95f);
 }
 
+/* --- the ground, shaded once a pixel: its distance first, then the shading,
+ * then the multisampled ground only picks its colour up from there --------- */
+static unsigned g_tg, g_ttc, g_tgf, g_ttf, g_trb, g_p_tgeo, g_p_tshade, g_p_tput; static int g_tgw, g_tgh;
+static const char *TGEO_F = "in vec3 vRel; in vec2 vWorld; in float vH; uniform vec4 uHole; out float o;\n"
+"void main(){ if (vRel.x > uHole.x && vRel.x < uHole.z && vRel.z > uHole.y && vRel.z < uHole.w) discard; o = length(vRel); }\n";
+static const char *TPUT_F = "in vec3 vRel; in vec2 vWorld; in float vH; uniform vec4 uHole; uniform sampler2D uGDist, uGround;\n"
+"layout(location = 0) out vec4 c; layout(location = 1) out vec4 d_;\n"
+"void main(){ if (vRel.x > uHole.x && vRel.x < uHole.z && vRel.z > uHole.y && vRel.z < uHole.w) discard;\n"
+" float d = length(vRel); ivec2 p = ivec2(gl_FragCoord.xy), mx = textureSize(uGDist, 0) - 1; ivec2 at = p; float g = texelFetch(uGDist, p, 0).r;\n"
+" /* along an edge the pixel's centre may be on the ground behind, or the sky: take the neighbour that is this ground */\n"
+" float best = g > 0.0 ? abs(g - d) : 1e9;\n"
+" if (best > 0.03 * d) for (int y = -1; y <= 1; ++y) for (int x = -1; x <= 1; ++x) { ivec2 q = clamp(p + ivec2(x, y), ivec2(0), mx); float e = texelFetch(uGDist, q, 0).r; if (e > 0.0 && abs(e - d) < best) { best = abs(e - d); at = q; } }\n"
+" c = vec4(texelFetch(uGround, at, 0).rgb, 1.0); d_ = vec4(d, 0.0, 0.0, 1.0); }\n";
+static void tdefer_targets(Renderer *r) {
+    if (!g_p_tgeo) {
+        const char *C = shader_common_glsl, *A = shader_atmosphere_glsl, *T = shader_terrain_fn_glsl;
+        const char *vs[] = { C, T, shader_terrain_vert }, *f1[] = { C, TGEO_F }, *f2[] = { C, "#define DEFERRED 1\n", A, T, shader_terrain_frag }, *f3[] = { C, TPUT_F }, *pv[] = { C, shader_post_vert };
+        g_p_tgeo = render_program(vs, 3, f1, 2, "tgeo"); g_p_tshade = render_program(pv, 2, f2, 5, "tshade"); g_p_tput = render_program(vs, 3, f3, 2, "tput");
+    }
+    if (g_tgw == r->w && g_tgh == r->h) return;
+    glActiveTexture(GL_TEXTURE14); del_tex(&g_tg); del_tex(&g_ttc); del_fbo(&g_tgf); del_fbo(&g_ttf); if (g_trb) glDeleteRenderbuffers(1, &g_trb);
+    g_tgw = r->w; g_tgh = r->h;
+    g_tg = make_tex2d(r->w, r->h, GL_R32F, GL_RED, GL_FLOAT, GL_NEAREST, GL_CLAMP_TO_EDGE); g_ttc = make_tex2d(r->w, r->h, GL_RGBA16F, GL_RGBA, GL_FLOAT, GL_NEAREST, GL_CLAMP_TO_EDGE);
+    glGenRenderbuffers(1, &g_trb); glBindRenderbuffer(GL_RENDERBUFFER, g_trb); glRenderbufferStorage(GL_RENDERBUFFER, GL_DEPTH_COMPONENT24, r->w, r->h);
+    g_tgf = make_fbo(g_tg, 0); glBindFramebuffer(GL_FRAMEBUFFER, g_tgf); glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, GL_RENDERBUFFER, g_trb);
+    g_ttf = make_fbo(g_ttc, 0);
+}
+static int tdefer_on(void) { static int on = -1; if (on < 0) on = strstr(GetCommandLineA(), "--x-defer") != NULL; return on; }
 static void set_clouds(unsigned p, const Frame *f) {
     const Weather *w = f->wx;
     const WeatherState *ws = f->ws;
@@ -902,6 +930,229 @@ static void prof_report(void) {
     for (int i = 0; i < g_pc; ++i) plat_log("PASS %-16s %8.2f ms", g_pn[i], g_ps[i] / n);
     plat_log("PASS %-16s %8.2f ms over %d frames", "TOTAL", t, n);
 }
+/* --- the clouds of The Graveyard: a picture of the sky, made a strip at a time.
+ * Copyright (c) 2026 Andrii Kamlyk, MIT License (see The Graveyard's LICENSE). */
+static const char *GY_NOISE =
+"float wRand(ivec3 c) {\n"
+"    uvec3 u = uvec3(c);\n"
+"    uint h = (u.x * 73856093u) ^ (u.y * 19349663u) ^ (u.z * 83492791u);\n"
+"    h ^= h >> 13; h *= 0x5bd1e995u; h ^= h >> 15;\n"
+"    return float(h & 0xffffu) / 65535.0;\n"
+"}\n"
+"uniform sampler3D uDice;\n"
+"float wNoise(vec3 p) {\n"
+"    vec3 f = floor(p), w = p - f;\n"
+"    ivec3 i = ivec3(f) & 63;\n"
+"    w = w * w * (3.0 - 2.0 * w);\n"
+"    vec4 c = mix(texelFetch(uDice, i, 0), texelFetch(uDice, ivec3(i.xy, (i.z + 1) & 63), 0), w.z);\n"
+"    vec2 d = mix(c.xz, c.yw, w.x);\n"
+"    return mix(d.x, d.y, w.y);\n"
+"}\n"
+;
+static const char *GY_TOWERS =
+"uniform float uSpan, uFloor, uSkyClock, uEyeAlt;\n"
+"uniform int uSeed[20];\n"
+"uniform vec3 uSun;\n"
+"uniform sampler2D uProbe;\n"
+"vec3 uSunColour, uHigh, uLow;\n"
+"void light() { vec3 key = texelFetch(uProbe, ivec2(3, 0), 0).rgb, up = texelFetch(uProbe, ivec2(1, 0), 0).rgb; uSunColour = key * 0.60; uHigh = up * 0.45 + key * 0.03; uLow = up * 0.55 + key * 0.045; }\n"
+"uniform vec2 uSize;\n"
+"uniform vec4 uTower[20];     // x, z, radius, height\n"
+"uniform vec3 uMelted[20];    // how far the foot of each has melted, and its top; and how far it had grown\n"
+"uniform int uTowers, uSteps;\n"
+"const float kFoot = 1150.0;\n"
+"float billow(vec3 p, int fine) {   // the ridges of the noise folded up into heaps\n"
+"    float s = 0.0, a = 0.5, all = 0.0;\n"
+"    for (int i = 0; i < fine; ++i) { s += a * (1.0 - abs(2.0 * wNoise(p) - 1.0)), all += a, p = p * 2.07 + 17.1, a *= 0.52; }\n"
+"    return s / all;\n"
+"}\n"
+"float dens(vec3 p, int j, int fine) {   // heads of cloud, one grown out of another, the lower ones broad and the upper ones fewer\n"
+"    vec4 w = uTower[j];\n"
+"    vec3 q = vec3(p.x - w.x, p.y - kFoot, p.z - w.y);\n"
+"    float up = q.y / w.w;\n"
+"    if (up <= 0.0 || up > 1.3) return 0.0;\n"
+"    int seed = uSeed[j];\n"
+"    q.xz += vec2(0.42, -0.26) * w.z * up * up;                                           // it leans with the wind\n"
+"    float body = -9.0, risen = uMelted[j].z * 1.10;\n"
+"    if (up > risen + 0.45) return 0.0;\n"
+"    for (int k = 0; k < 20; ++k) {   // four turrets, each as high as it got, five heads on each\n"
+"        int m = k % 4, l = k / 4;\n"
+"        float f = float(l) / 4.0, turn = 1.5707963 * (float(m) + wRand(ivec3(seed, m, 1))), tall = m == 0 ? 0.90 : mix(0.30, 0.74, wRand(ivec3(seed, m, 2)));\n"
+"        float high = tall * (0.06 + 0.86 * f), swell = smoothstep(high, high + 0.25, risen);   // (from the foot up: each head swells out of the one below)\n"
+"        if (swell <= 0.0) continue;\n"
+"        float way = 6.2831853 * wRand(ivec3(seed, k, 3)), big = swell * w.z * mix(0.62, 0.40, f) * (0.70 + 0.60 * wRand(ivec3(seed, k, 4))) * (m == 0 ? 1.0 : 0.82);\n"
+"        vec2 at = vec2(cos(turn), sin(turn)) * w.z * (m == 0 ? 0.12 : 0.78) * (1.0 - 0.35 * f) + vec2(cos(way), sin(way)) * w.z * 0.24;\n"
+"        body = max(body, 1.0 - length((q - vec3(at.x, w.w * high, at.y)) / vec3(big, big * 1.15, big)));\n"
+"    }\n"
+"    if (body < -1.0) return 0.0;\n"
+"    vec3 roll = vec3(q.x, p.y, q.z) / 2300.0 + vec3(float(seed % 97), -uSkyClock * 0.010, 3.0);             // (it boils upward)\n"
+"    body += (billow(roll, fine) - 0.62) * 2.0;\n"
+"    // It melts from its foot up and from its top down: worn thin there first, then in rags, then not there.\n"
+"    float worn = (max(mix(0.0, 0.70, uMelted[j].x) - up, 0.0) + max(up - mix(1.02, 0.20, uMelted[j].y), 0.0)) / 0.24;\n"
+"    return clamp((body - worn) * mix(6.0, 1.3, min(worn, 1.0)), 0.0, 1.0) * smoothstep(0.0, 0.025, up);\n"
+"}\n"
+"vec4 towers(vec3 d, out float far_) {\n"
+"    vec3 eye = vec3(0.0, uEyeAlt, 0.0), S = vec3(0.0);\n"
+"    float tw = 0.0;\n"
+"    float T = 1.0, flat_ = max(length(d.xz), 1e-4);\n"
+"    int hit[5]; vec2 from[5]; int many = 0;\n"
+"    for (int j = 0; j < uTowers && many < 5; ++j) {\n"
+"        vec2 c = uTower[j].xy, way = d.xz / flat_;\n"
+"        float m = dot(c, way), off = dot(c, c) - m * m, R = uTower[j].z * 2.1;\n"
+"        if (off > R * R) continue;\n"
+"        float e = sqrt(R * R - off), a = max((m - e) / flat_, 0.0), b = (m + e) / flat_;\n"
+"        float dy = abs(d.y) < 1e-4 ? 1e-4 : d.y, y0 = (kFoot - eye.y) / dy, y1 = (kFoot + uTower[j].w * 1.35 - eye.y) / dy;   // (from any height, up or down)\n"
+"        a = max(a, min(y0, y1)), b = min(b, max(y0, y1));\n"
+"        if (b <= a) continue;\n"
+"        int k = many++;\n"
+"        for (; k > 0 && from[k - 1].x > a; --k) hit[k] = hit[k - 1], from[k] = from[k - 1];   // the nearest first\n"
+"        hit[k] = j, from[k] = vec2(a, b);\n"
+"    }\n"
+"    float cs = dot(d, uSun), phase = 0.55 + 1.5 * pow(max(cs, 0.0), 5.0) + 0.25 * max(-cs, 0.0);\n"
+"    vec3 sun = mix(uSunColour, vec3(dot(uSunColour, vec3(0.42, 0.42, 0.16))), 0.22);                    // (up there it is less red)\n"
+"    for (int k = 0; k < many; ++k) {\n"
+"        float dt = (from[k].y - from[k].x) / float(uSteps);\n"
+"        for (int i = 0; i < uSteps && T > 0.015; ++i) {\n"
+"            float t = from[k].x + (float(i) + 0.5) * dt;\n"
+"            vec3 p = eye + d * t;\n"
+"            float dn = dens(p, hit[k], 5);\n"
+"            if (dn <= 0.0) continue;\n"
+"            float od = 0.0, ls = 80.0, at = 0.0;\n"
+"            for (int q = 0; q < 6; ++q) { od += dens(p + uSun * (at + ls * 0.5), hit[k], 3) * ls, at += ls, ls *= 1.6; }\n"
+"            od *= 0.0062;\n"
+"            float up = clamp((p.y - kFoot) / uTower[hit[k]].w, 0.0, 1.0);\n"
+"            vec3 L = sun * (exp(-od) + 0.28 * exp(-od * 0.22)) * phase * 0.66 + mix(uLow * 0.30, uHigh * 1.5 + uLow * 0.30, smoothstep(0.0, 0.7, up)) * (0.50 + 0.35 * (1.0 - dn));\n"
+"            float st = exp(-dn * 0.0042 * dt * 1.5);\n"
+"            S += T * L * (1.0 - st), tw += T * (1.0 - st) * t, T *= st;\n"
+"        }\n"
+"    }\n"
+"    far_ = T < 0.999 ? tw / (1.0 - T) : 30000.0;\n"
+"    return vec4(S, T);\n"
+"}\n"
+;
+static const char *GY_PAINT =
+"layout(location = 0) out vec4 o; layout(location = 1) out vec4 od;\n"
+"void main() {\n"
+"    light();\n"
+"    vec2 q = vec2(gl_FragCoord.x / uSize.x * 6.2831853, uFloor + gl_FragCoord.y / uSize.y * uSpan);\n"
+"    float d;\n"
+"    o = towers(vec3(cos(q.y) * cos(q.x), sin(q.y), cos(q.y) * sin(q.x)), d);\n"
+"    od = vec4(d * 0.001, 0.0, 0.0, 1.0);\n"
+"}\n"
+;
+static const char *GY_VIEW =
+"in vec2 vUV;\n"
+"layout(location = 0) out vec4 o; layout(location = 1) out vec4 od;\n"
+"uniform sampler2D uSkyA, uSkyB, uFarA, uFarB;\n"
+"uniform vec3 uEyeA, uEyeB;       // where each was painted from, from here\n"
+"uniform float uMix, uEdges;\n"
+"uniform mat3 uCamBasis;\n"
+"uniform vec2 uTanLo, uTanHi;\n"
+"vec2 at(vec3 d) { return vec2(atan(d.z, d.x) / 6.2831853, (asin(clamp(d.y, -1.0, 1.0)) - uFloor) / uSpan); }\n"
+"// Where in a picture painted from `e` the cloud along `d` now stands: guess how far, look, and guess again.\n"
+"vec2 found(sampler2D far_, vec3 e, vec3 d, out float D) {\n"
+"    D = 25000.0;\n"
+"    vec2 q = vec2(0.0);\n"
+"    for (int i = 0; i < 3; ++i) { vec3 k = normalize(d * D - e); q = at(k); D = clamp(dot(e + k * textureLod(far_, q, 0.0).r * 1000.0, d), 500.0, 90000.0); }\n"
+"    return q;\n"
+"}\n"
+"// Smoothed between its dots: four looks of the card's own make sixteen, so that none of them shows as a square.\n"
+"vec4 soft(sampler2D s, vec2 q) {\n"
+"    vec2 z = vec2(textureSize(s, 0)), p = q * z - 0.5, i = floor(p), f = p - i;\n"
+"    vec2 w0 = (1.0 - f) * (1.0 - f) * (1.0 - f) / 6.0, w1 = (4.0 - 6.0 * f * f + 3.0 * f * f * f) / 6.0, w3 = f * f * f / 6.0, w2 = 1.0 - w0 - w1 - w3;\n"
+"    vec2 a = w0 + w1, b = w2 + w3, u = (i - 0.5 + w1 / a) / z, v = (i + 1.5 + w3 / b) / z;\n"
+"    return (textureLod(s, u, 0.0) * a.x + textureLod(s, vec2(v.x, u.y), 0.0) * b.x) * a.y + (textureLod(s, vec2(u.x, v.y), 0.0) * a.x + textureLod(s, v, 0.0) * b.x) * b.y;\n"
+"}\n"
+"bool plain(sampler2D s, vec2 q) {\n"
+"    ivec2 z = textureSize(s, 0), c = ivec2(floor(q * vec2(z)));\n"
+"    vec4 lo = vec4(1e9), hi = vec4(-1e9);\n"
+"    for (int y = -1; y <= 1; ++y) for (int x = -1; x <= 1; ++x) { vec4 t = texelFetch(s, ivec2((c.x + x + z.x) % z.x, clamp(c.y + y, 0, z.y - 1)), 0); lo = min(lo, t); hi = max(hi, t); }\n"
+"    vec3 r = hi.rgb - lo.rgb;\n"
+"    return hi.a - lo.a < 0.10 && max(max(r.r, r.g), r.b) < 0.20 * max(max(hi.r, hi.g), hi.b) + 0.003;\n"
+"}\n"
+"void main() {\n"
+"    vec3 d = normalize(uCamBasis * vec3(mix(uTanLo, uTanHi, vUV), -1.0));\n"
+"    float DA, DB, D;\n"
+"    vec2 a = found(uFarA, uEyeA, d, DA), b = found(uFarB, uEyeB, d, DB);\n"
+"    vec4 c;\n"
+"    if (a.y <= 0.0 || a.y >= 1.0) { o = vec4(0.0, 0.0, 0.0, 1.0); od = vec4(1e6, 0.0, 0.0, 1.0); return; }\n"
+"    if (uEdges > 0.5 && !(plain(uSkyA, a) && plain(uSkyB, b))) { light(); c = towers(d, D); }\n"
+"    else { c = mix(soft(uSkyA, a), soft(uSkyB, b), uMix); D = mix(DA, DB, uMix); }\n"
+"    if (c.a < 0.999) { vec3 aS, aT; aerial(vUV, D, aS, aT); c.rgb = c.rgb * aT + aS * (1.0 - c.a); }\n"
+"#ifdef X_SHOW\n"
+"    if (uEdges > 0.5 && !(plain(uSkyA, a) && plain(uSkyB, b))) c.rgb = mix(c.rgb, vec3(0.5, 0.0, 0.0), 0.6);\n"
+"#endif\n"
+"    o = c; od = vec4(c.a < 0.999 ? D : 1e6, 0.0, 0.0, 1.0);\n"
+"}\n"
+;
+#define GY_W 3072
+#define GY_H 1280
+#define GY_STRIPS 96
+#define GY_FLOOR -0.45f
+#define GY_SPAN 1.11f
+static unsigned gy_p, gy_v, gy_dice, gy_sky[3], gy_far[3], gy_to[3]; static dvec3 gy_eye[3];
+static int gy_at, gy_done, gy_many; static float gy_part, gy_clock; static double gy_was = -1.0;
+static float gy_t[80], gy_m[60]; static int gy_seed[20];
+static int gy_on(void) { static int on = -1; if (on < 0) on = strstr(GetCommandLineA(), "--x-graveyard") != NULL; return on; }
+static float gy_rand(int x, int y, int z) { unsigned h = ((unsigned)x * 73856093u) ^ ((unsigned)y * 19349663u) ^ ((unsigned)z * 83492791u); h ^= h >> 13; h *= 0x5bd1e995u; h ^= h >> 15; return (float)(h & 0xffffu) / 65535.f; }
+static void gy_init(Renderer *r) {
+    (void)r;
+    const char *vs[] = { shader_common_glsl, shader_post_vert }, *f1[] = { shader_common_glsl, GY_NOISE, GY_TOWERS, GY_PAINT }, *f2[] = { shader_common_glsl, shader_atmosphere_glsl, GY_NOISE, GY_TOWERS, GY_VIEW };
+    gy_p = render_program(vs, 2, f1, 4, "gypaint"); gy_v = render_program(vs, 2, f2, 5, "gyview");
+    unsigned short *d = malloc(64 * 64 * 64 * 8);
+#define GYR(X, Y, Z) (unsigned short)lroundf(gy_rand((X) & 63, (Y) & 63, (Z) & 63) * 65535.f)
+    for (int z = 0; z < 64; ++z) for (int y = 0; y < 64; ++y) for (int x = 0; x < 64; ++x) { unsigned short *q = d + ((z * 64 + y) * 64 + x) * 4; q[0] = GYR(x, y, z); q[1] = GYR(x + 1, y, z); q[2] = GYR(x, y + 1, z); q[3] = GYR(x + 1, y + 1, z); }
+    glActiveTexture(GL_TEXTURE12); glGenTextures(1, &gy_dice); glBindTexture(GL_TEXTURE_3D, gy_dice);
+    glTexImage3D(GL_TEXTURE_3D, 0, 0x805B, 64, 64, 64, 0, GL_RGBA, GL_UNSIGNED_SHORT, d); free(d);
+    glTexParameteri(GL_TEXTURE_3D, GL_TEXTURE_MIN_FILTER, GL_NEAREST); glTexParameteri(GL_TEXTURE_3D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+    for (int k = 0; k < 3; ++k) {
+        gy_sky[k] = make_tex2d(GY_W, GY_H, GL_RGBA16F, GL_RGBA, GL_FLOAT, GL_LINEAR, GL_CLAMP_TO_EDGE); glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_REPEAT);
+        gy_far[k] = make_tex2d(GY_W, GY_H, GL_R16F, GL_RED, GL_FLOAT, GL_LINEAR, GL_CLAMP_TO_EDGE); glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_REPEAT);
+        gy_to[k] = make_fbo(gy_sky[k], gy_far[k]);
+    }
+}
+/* The towers round about: one here and one there, in the air that carries them. */
+static void gy_towers(const Frame *f, dvec3 eye) {
+    const double cell = 22000.0; double ax = eye.x - f->wind_off.x, az = eye.z - f->wind_off.z; int cx = (int)floor(ax / cell), cz = (int)floor(az / cell); float ds[20];
+    gy_many = 0;
+    for (int j = cz - 3; j <= cz + 3; ++j) for (int i = cx - 3; i <= cx + 3; ++i) {
+        if (gy_rand(i, j, 1) > 0.80f) continue;
+        double x = (i + 0.1 + 0.8 * gy_rand(i, j, 2)) * cell - ax, z = (j + 0.1 + 0.8 * gy_rand(i, j, 3)) * cell - az; float dd = (float)sqrt(x * x + z * z);
+        if (dd > 64000.f || dd < 9000.f) continue;
+        float big = 0.55f + 0.45f * gy_rand(i, j, 4), rad = big * (2500.f + 1400.f * gy_rand(i, j, 5)) * (0.70f + 27500.f / 60000.f), h = big * (7500.f + 4500.f * gy_rand(i, j, 6));
+        int k = gy_many < 20 ? gy_many++ : 19; if (k == 19 && gy_many == 20 && ds[19] <= dd && gy_t[79] > 0.f) continue;
+        ds[k] = dd; gy_t[k * 4] = (float)x; gy_t[k * 4 + 1] = (float)z; gy_t[k * 4 + 2] = rad; gy_t[k * 4 + 3] = h;
+        gy_m[k * 3] = gy_m[k * 3 + 1] = 0.f; gy_m[k * 3 + 2] = smoothstepf(9000.f, 14000.f, dd) * (1.f - smoothstepf(56000.f, 64000.f, dd));
+        gy_seed[k] = ((i * 7349 + j * 911) & 0xffff) + 1;
+    }
+}
+static void gy_uniforms(unsigned p, Renderer *r, vec3 sun, float alt) {
+    tex(p, "uDice", 12, GL_TEXTURE_3D, gy_dice); tex(p, "uProbe", 8, GL_TEXTURE_2D, r->t_probe); u3v(p, "uSun", sun);
+    glUniform1i(loc(p, "uSteps"), 88); u1f(p, "uSpan", GY_SPAN); u1f(p, "uFloor", GY_FLOOR); u1f(p, "uSkyClock", gy_clock); u1f(p, "uEyeAlt", alt); u2f(p, "uSize", (float)GY_W, (float)GY_H);
+    glUniform1i(loc(p, "uTowers"), gy_many); glUniform4fv(loc(p, "uTower"), 20, gy_t); glUniform3fv(loc(p, "uMelted"), 20, gy_m); glUniform1iv(loc(p, "uSeed"), 20, gy_seed);
+}
+static void gy_strip(Renderer *r, const Frame *f, vec3 sun, int upto) {
+    int k = (gy_at + 2) % 3; if (gy_done == 0) gy_eye[k] = f->cam_pos;
+    if (upto > GY_STRIPS) upto = GY_STRIPS; if (upto <= gy_done) return;
+    gy_towers(f, gy_eye[k]);
+    glBindFramebuffer(GL_FRAMEBUFFER, gy_to[k]); glViewport(0, 0, GY_W, GY_H); glEnable(GL_SCISSOR_TEST); glScissor(GY_W / GY_STRIPS * gy_done, 0, GY_W / GY_STRIPS * (upto - gy_done), GY_H);
+    glUseProgram(gy_p); gy_uniforms(gy_p, r, sun, (float)gy_eye[k].y); draw_fullscreen(); glDisable(GL_SCISSOR_TEST); gy_done = upto;
+}
+static void gy_paint(Renderer *r, const Frame *f, vec3 sun) {
+    if (!gy_p) gy_init(r);
+    if (gy_was < 0.0) { for (int k = 0; k < 3; ++k) { gy_done = 0; gy_strip(r, f, sun, GY_STRIPS); gy_at = (gy_at + 1) % 3; } gy_done = 0; gy_part = 0.f; }
+    else { float dt = clampf((float)(f->time - gy_was), 0.f, 0.1f); gy_clock += dt; gy_part += dt / 2.f; gy_strip(r, f, sun, (int)ceilf(GY_STRIPS * fminf(gy_part, 1.f))); if (gy_part >= 1.f) { gy_part = 0.f; gy_at = (gy_at + 1) % 3; gy_done = 0; } }
+    gy_was = f->time;
+}
+static void gy_view(Renderer *r, const Frame *f, vec3 sun) {
+    static int e = -1; if (e < 0) e = strstr(GetCommandLineA(), "--x-noedges") == NULL;
+    int a = gy_at, b = (gy_at + 1) % 3; dvec3 ea = dv3_sub(gy_eye[a], f->cam_pos), eb = dv3_sub(gy_eye[b], f->cam_pos);
+    gy_towers(f, f->cam_pos);
+    glBindFramebuffer(GL_FRAMEBUFFER, r->f_clouds); glViewport(0, 0, r->cw, r->ch); glUseProgram(gy_v); set_atmo(gy_v, f->wx); set_luts(gy_v, r, 0); gy_uniforms(gy_v, r, sun, (float)f->cam_pos.y);
+    glUniform3f(loc(gy_v, "uEyeA"), (float)ea.x, (float)ea.y, (float)ea.z); glUniform3f(loc(gy_v, "uEyeB"), (float)eb.x, (float)eb.y, (float)eb.z);
+    tex(gy_v, "uSkyA", 4, GL_TEXTURE_2D, gy_sky[a]); tex(gy_v, "uSkyB", 5, GL_TEXTURE_2D, gy_sky[b]); tex(gy_v, "uFarA", 6, GL_TEXTURE_2D, gy_far[a]); tex(gy_v, "uFarB", 7, GL_TEXTURE_2D, gy_far[b]);
+    u1f(gy_v, "uMix", gy_part); u1f(gy_v, "uEdges", (float)e); um3(gy_v, "uCamBasis", f->cam_basis); u2f(gy_v, "uTanLo", f->tan_l, f->tan_d); u2f(gy_v, "uTanHi", f->tan_r, f->tan_u); draw_fullscreen();
+}
 void render_frame(Renderer *r, const Frame *f) {
     prof_begin(); prof_mark("atmosphere");
     ensure_targets(r);
@@ -1097,7 +1348,8 @@ void render_frame(Renderer *r, const Frame *f) {
         TerrainGrid g;
         terrain_grid_layout(&g, f->cam_pos.x, f->cam_pos.z, fmaxf(f->agl, 50.f), TERRAIN_REACH,
                             &r->terrain_s0);
-        unsigned p = r->p_terrain;
+        if (tdefer_on()) tdefer_targets(r);
+        unsigned p = tdefer_on() ? g_p_tshade : r->p_terrain;
         prof_mark("terrain");
         glUseProgram(p);
         set_atmo(p, w);
@@ -1134,6 +1386,22 @@ void render_frame(Renderer *r, const Frame *f) {
         /* only the shadow of an aircraft in the sun, and only while it is
          * close enough to the ground to throw one worth seeing */
         u1f(p, "uAcShadowOn", shadow_on * (1.f - smoothstepf(2500.f, 6000.f, f->agl)));
+        if (tdefer_on()) {
+            for (int pass = 0; pass < 2; ++pass) {
+                p = pass ? g_p_tput : g_p_tgeo;
+                if (pass) {
+                    glDisable(GL_DEPTH_TEST); glBindFramebuffer(GL_FRAMEBUFFER, g_ttf);
+                    unsigned sp = g_p_tshade; glUseProgram(sp); tex(sp, "uGDist", 14, GL_TEXTURE_2D, g_tg); um3(sp, "uCamBasis", f->cam_basis);
+                    u2f(sp, "uTanLo", f->tan_l, f->tan_d); u2f(sp, "uTanHi", f->tan_r, f->tan_u);
+                    glBindVertexArray(r->vao); prof_mark("ground shade"); draw_fullscreen(); prof_mark("ground put");
+                    glEnable(GL_DEPTH_TEST); glBindFramebuffer(GL_FRAMEBUFFER, r->f_ms);
+                } else {
+                    glBindFramebuffer(GL_FRAMEBUFFER, g_tgf); glViewport(0, 0, r->w, r->h); glClearColor(0.f, 0.f, 0.f, 0.f); glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
+                }
+                glUseProgram(p); set_terrain_params(p, f->tp);
+                if (pass) { tex(p, "uGDist", 14, GL_TEXTURE_2D, g_tg); tex(p, "uGround", 13, GL_TEXTURE_2D, g_ttc); }
+                glUniform3f(loc(p, "uCamWorld"), (float)f->cam_pos.x, (float)f->cam_pos.y, (float)f->cam_pos.z);
+                um4(p, "uViewProj", &vp_terr); u1f(p, "uGridN", (float)TERRAIN_GRID);
         glBindVertexArray(r->terr_vao);
         for (int i = 0; i < g.levels; ++i) {
             TerrainLevel *lv = &g.level[i];
@@ -1150,6 +1418,28 @@ void render_frame(Renderer *r, const Frame *f) {
                 u4f(p, "uHole", x0, z0, x0 + ext, z0 + ext);
             }
             glDrawElements(GL_TRIANGLES, r->terr_indices, GL_UNSIGNED_INT, 0);
+        }
+
+            }
+        } else {
+        glBindVertexArray(r->terr_vao);
+        for (int i = 0; i < g.levels; ++i) {
+            TerrainLevel *lv = &g.level[i];
+            u2f(p, "uOriginRel", (float)(lv->origin_x - f->cam_pos.x), (float)(lv->origin_z - f->cam_pos.z));
+            u2f(p, "uOriginWorld", (float)lv->origin_x, (float)lv->origin_z);
+            u1f(p, "uSpacing", lv->spacing);
+            if (i == 0) {
+                u4f(p, "uHole", 1e9f, 1e9f, -1e9f, -1e9f);
+            } else {
+                TerrainLevel *in = &g.level[i - 1];
+                float x0 = (float)(in->origin_x - f->cam_pos.x) + lv->spacing;
+                float z0 = (float)(in->origin_z - f->cam_pos.z) + lv->spacing;
+                float ext = TERRAIN_GRID * in->spacing - 2.f * lv->spacing;
+                u4f(p, "uHole", x0, z0, x0 + ext, z0 + ext);
+            }
+            glDrawElements(GL_TRIANGLES, r->terr_indices, GL_UNSIGNED_INT, 0);
+        }
+
         }
         glBindVertexArray(r->vao);
     }
@@ -1261,6 +1551,7 @@ void render_frame(Renderer *r, const Frame *f) {
     glBlitFramebuffer(0, 0, r->w, r->h, 0, 0, r->w, r->h, GL_DEPTH_BUFFER_BIT, GL_NEAREST);
     glBindFramebuffer(GL_FRAMEBUFFER, 0);
 
+    if (gy_on()) { prof_mark("cloud march"); gy_paint(r, f, L.key_dir); prof_mark("cloud edges"); gy_view(r, f, L.key_dir); } else {
     prof_mark("cloud map");
     { static int on = -1; if (on < 0) on = strstr(GetCommandLineA(), "--x-noskip") == NULL; g_skip_on = on; if (on) occ_update(r, f); }
     prof_mark("cloud march");
@@ -1318,6 +1609,7 @@ void render_frame(Renderer *r, const Frame *f) {
 
     }
 
+    }
     prof_mark("cloud taa");
     if ((strstr(GetCommandLineA(), "X_STAT") || strstr(GetCommandLineA(), "X_MISS")) && r->frame_index == 20) { int n = r->cw * r->ch; float *b = malloc((size_t)n * 16); double s[4] = {0}; glBindFramebuffer(GL_FRAMEBUFFER, r->f_clouds); glReadPixels(0, 0, r->cw, r->ch, GL_RGBA, GL_FLOAT, b); for (int i = 0; i < n * 4; ++i) s[i & 3] += b[i]; free(b); plat_log("STAT a %.4f  b %.4f  c %.4f  d %.4f  (map %.0f m)", s[0]/n, s[1]/n, s[2]/n, s[3]/n, (double)WEATHER_SIZE); }
     /* --- 6b. accumulate them over frames -------------------------------------------- */

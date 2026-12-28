@@ -161,3 +161,102 @@ float terrain_height(vec2 xz, float minWave) {
     if (uT5.y > 0.0) h = mix(h, height_one(xz, minWave, uU0, uU1, uU2), uT5.y);
     return h;
 }
+
+// --- the height and its slope at once ----------------------------------------
+// The slope comes out of the same noise as the height, so a normal costs one
+// evaluation and not three. Only the mountains, whose octaves lean on each
+// other's slopes, and the dunes are still sampled either side.
+vec3 tfbm_lim_g(vec2 p, float scale_m, int oct, uint s, float minWave) {
+    vec3 sum = vec3(0.0);
+    float amp = 0.5, wave = scale_m;
+    mat2 J = mat2(1.0);
+    for (int i = 0; i < oct; ++i) {
+        float w = toct(wave, minWave);
+        if (w <= 0.0) break;
+        vec3 n = tnoised(p, s + uint(i) * 7919u);
+        sum += amp * w * vec3(n.x, n.yz * J);
+        p = TROT * p * 2.0;
+        J = TROT * J * 2.0;
+        wave *= 0.5;
+        amp *= 0.5;
+    }
+    return sum;
+}
+vec3 tfbm_g(vec2 p, int oct, uint s) {
+    vec3 sum = vec3(0.0);
+    float amp = 0.5;
+    mat2 J = mat2(1.0);
+    for (int i = 0; i < oct; ++i) {
+        vec3 n = tnoised(p, s + uint(i) * 7919u);
+        sum += amp * vec3(n.x, n.yz * J);
+        p = TROT * p * 2.03;
+        J = TROT * J * 2.03;
+        amp *= 0.5;
+    }
+    return sum;
+}
+float tdune(vec2 xz, float minWave, vec4 T2) {
+    uint seed = uint(uT3.w);
+    vec2 q = xz / 700.0;
+    q += 0.9 * vec2(tnoise(q * 0.21, seed + 51u), tnoise(q * 0.21 + 7.7, seed + 52u));
+    float crest = abs(tnoise(q * vec2(1.0, 0.33), seed + 53u));
+    float dune = pow(1.0 - crest, 3.0) * toct(700.0, minWave);
+    return T2.w * dune * smoothstep(-0.2, 0.4, tnoise(xz / 9000.0, seed + 54u));
+}
+// x: the height; yz: how much it rises over `e` metres east and north
+vec3 height_one_g(vec2 xz, float minWave, float e, vec4 T0, vec4 T1, vec4 T2) {
+    uint seed = uint(uT3.w);
+    vec3 up = vec3(1.0, e, e);
+    float cscale = T0.z * 1000.0;
+    vec3 H = vec3(T0.x, 0.0, 0.0)
+           + T0.y * tfbm_lim_g(xz / cscale, cscale, 6, seed + 11u, minWave) * vec3(1.0, vec2(e / cscale));
+    if (T1.y > 0.0) {
+        float ms = T1.z * 1000.0;
+        vec3 f = tfbm_g(xz / (ms * 5.0) + 17.3, 3, seed + 23u);
+        float t = saturate((f.x - T1.w) / (T2.x - T1.w));
+        if (t > 0.0) {
+            float mask = t * t * (3.0 - 2.0 * t);
+            vec2 dmask = 6.0 * t * (1.0 - t) / (T2.x - T1.w) * f.yz * (e / (ms * 5.0));
+            vec3 g = tfbm_g(xz / (ms * 2.7) + 41.7, 3, seed + 29u);
+            float rr = g.x * 0.9 + 0.5;
+            float relief = 0.55 + 0.95 * saturate(rr);
+            vec2 drelief = (rr > 0.0 && rr < 1.0) ? 0.95 * 0.9 * g.yz * (e / (ms * 2.7)) : vec2(0.0);
+            vec2 p = xz / ms;
+            float m0 = tmountain(p, ms, seed + 31u, minWave);
+            vec2 dm = vec2(tmountain(p + vec2(e / ms, 0.0), ms, seed + 31u, minWave),
+                           tmountain(p + vec2(0.0, e / ms), ms, seed + 31u, minWave)) - m0;
+            H += T1.y * vec3(mask * relief * m0, (dmask * relief + mask * drelief) * m0 + mask * relief * dm);
+        }
+    }
+    float hs = T1.x * 1000.0;
+    H += T0.w * tfbm_lim_g(xz / hs + 5.1, hs, 7, seed + 41u, minWave) * vec3(1.0, vec2(e / hs));
+    if (T2.w > 0.0 && minWave < 900.0) {
+        float d0 = tdune(xz, minWave, T2);
+        H += vec3(d0, tdune(xz + vec2(e, 0.0), minWave, T2) - d0, tdune(xz + vec2(0.0, e), minWave, T2) - d0);
+    }
+    if (T2.y > 0.0) {
+        float lt = saturate((H.x - 900.0) / -600.0);
+        if (lt > 0.0) {
+            float rs = T2.z * 1000.0;
+            vec2 q = xz / rs;
+            vec3 a = tfbm_g(q * 1.7 + 3.1, 3, seed + 61u), b = tfbm_g(q * 1.7 + 9.2, 3, seed + 62u);
+            vec3 n = tnoised(q + 0.55 * vec2(a.x, b.x), seed + 63u);
+            vec2 dn = n.yz + 0.55 * 1.7 * (n.y * a.yz + n.z * b.yz);
+            float width = 0.012 * T2.y, bt = saturate((abs(n.x) - width) / (width * 4.0));
+            float bank = bt * bt * (3.0 - 2.0 * bt);
+            vec2 dbank = 6.0 * bt * (1.0 - bt) / (width * 4.0) * sign(n.x) * dn * (e / rs);
+            dbank = clamp(dbank, -bank, 1.0 - bank);        // no steeper than the pixel can hold
+            float low = lt * lt * (3.0 - 2.0 * lt);
+            vec2 dlow = 6.0 * lt * (1.0 - lt) / -600.0 * H.yz;
+            float cut = mix(-6.0, H.x, bank);
+            vec2 dcut = H.yz * bank + (H.x + 6.0) * dbank;
+            H = vec3(mix(H.x, cut, low), mix(H.yz, dcut, low) + (cut - H.x) * dlow);
+        }
+    }
+    return H;
+}
+vec3 terrain_height_g(vec2 xz, float minWave, float e) {
+    vec3 H = height_one_g(xz, minWave, e, uT0, uT1, uT2);
+    if (uT5.y > 0.0) H = mix(H, height_one_g(xz, minWave, e, uU0, uU1, uU2), uT5.y);
+    return H;
+}

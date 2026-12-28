@@ -3,11 +3,21 @@
 // triangles never show and the seam between two levels has nothing to differ
 // by. The look is a satellite photograph's: the colour is in the land cover,
 // the relief is in the light.
+#ifdef DEFERRED
+uniform sampler2D uGDist;
+uniform mat3 uCamBasis;
+uniform vec2 uTanLo, uTanHi;
+vec3 vRel;
+vec2 vWorld;
+#else
 in vec3 vRel;
 in vec2 vWorld;
 in float vH;
+#endif
 layout(location = 0) out vec4 fragColor;
+#ifndef DEFERRED
 layout(location = 1) out vec4 fragDist;
+#endif
 
 uniform vec4  uHole;          // finer level's footprint, camera-relative xz (min x, min z, max x, max z)
 uniform float uPixelAngle;    // radians per pixel
@@ -294,8 +304,15 @@ float aircraft_shadow(vec3 rel) {
 }
 
 void main() {
+#ifdef DEFERRED
+    float dist = texelFetch(uGDist, ivec2(gl_FragCoord.xy), 0).r;
+    if (dist <= 0.0) { fragColor = vec4(0.0); return; }
+    vRel = normalize(uCamBasis * vec3(mix(uTanLo, uTanHi, gl_FragCoord.xy / uRes), -1.0)) * dist;
+    vWorld = uCamWorld.xz + vRel.xz;
+#else
     if (vRel.x > uHole.x && vRel.x < uHole.z && vRel.z > uHole.y && vRel.z < uHole.w) discard;
     float dist = length(vRel);
+#endif
     float fp = max(dist * uPixelAngle, 0.25);            // metres per pixel here
     float minw = fp * 2.0;
     vec2 w = vWorld;
@@ -306,10 +323,16 @@ void main() {
     float h = vH;
     vec3 n = normalize(cross(dFdy(vRel), dFdx(vRel))); if (n.y < 0.0) n = -n;
 #else
+#ifndef X_FD
+    vec3 hg_ = terrain_height_g(w, minw, e);
+    float h = hg_.x;
+    vec3 n = normalize(vec3(-hg_.y, e, -hg_.z));
+#else
     float h = terrain_height(w, minw);
     float hx = terrain_height(w + vec2(e, 0.0), minw);
     float hz = terrain_height(w + vec2(0.0, e), minw);
     vec3 n = normalize(vec3(h - hx, e, h - hz));
+#endif
 #endif
     vec3 V = -vRel / dist;
     vec2 suv = gl_FragCoord.xy / uRes;
@@ -405,5 +428,7 @@ void main() {
     aerial(suv, dist, S, T);
     col = col * T + S;
     fragColor = vec4(col, 1.0);
+#ifndef DEFERRED
     fragDist = vec4(dist, 0.0, 0.0, 1.0);
+#endif
 }
