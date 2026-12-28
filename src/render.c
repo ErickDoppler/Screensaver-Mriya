@@ -1241,12 +1241,15 @@ static void far_bind(unsigned p, const Frame *f) {
  * running faster than the aircraft's own speed says. */
 static void eye_moves(const Frame *f) {
     static dvec3 was; static float at = -1.f; dvec3 now = dv3_sub(f->cam_pos, f->wind_off);
+    static int settle;      /* the clouds have stopped racing: forget at once that they did */
     static double edge; static int front;
     if (at < 0.f) { g_air_v = f->ac_vel; g_air_dt = 1.f / 60.f; was = now; at = f->time; return; }
     g_air_dt = f->time - at; if (g_air_dt <= 0.f) { g_air_dt = 0.f; return; }        /* the other eye, of the same moment */
     vec3 v = v3_scale(dv3_to_v3(dv3_sub(now, was)), 1.f / g_air_dt); was = now; at = f->time;
     if (v3_len(v) < 25000.f) g_air_v = v3_add(g_air_v, v3_scale(v3_sub(v, g_air_v), 0.15f));      /* more is a cut, not a flight */
     float fv = front && f->ws->front ? (float)((f->ws->front_edge - edge) / g_air_dt) : 0.f; if (!front || !f->ws->front) g_front_v = 0.f; else g_front_v += (clampf(fv, -80000.f, 80000.f) - g_front_v) * 0.15f;
+    if (front && !f->ws->front) settle = 3;
+    if (settle) { --settle; if (v3_len(v) < 25000.f) g_air_v = v; }
     edge = f->ws->front_edge; front = f->ws->front;
 }
 void render_frame(Renderer *r, const Frame *f) {
@@ -1690,7 +1693,7 @@ void render_frame(Renderer *r, const Frame *f) {
         vec3 glow = v3_scale(v3(1.f, 0.62f, 0.3f), w->city_lights * L.night * L.pre * 0.00006f);
         u3v(p, "uCityGlow", glow);
         if (!g_render_fresh) far_paint(r, f, p, L.key_dir);
-        glUniform1i(loc(p, "uSteps"), r->q.cloud_steps * 4 / 7); far_bind(p, g_render_fresh ? NULL : f); if (g_render_fresh) u1f(p, "uFarOn", 0.f); prof_mark("cloud march");
+        glUniform1i(loc(p, "uSteps"), g_picw < 1.f ? r->q.cloud_steps : r->q.cloud_steps * 4 / 7);      /* all of the way afresh takes all the steps */ far_bind(p, g_render_fresh ? NULL : f); if (g_render_fresh) u1f(p, "uFarOn", 0.f); prof_mark("cloud march");
         {
             static unsigned lc, ld, lf; static int lw, lh; int hw = (r->cw + 1) / 2, hh = (r->ch + 1) / 2;
             if (lw != hw || lh != hh) { glActiveTexture(GL_TEXTURE11); del_tex(&lc); del_tex(&ld); del_fbo(&lf); lw = hw; lh = hh;
