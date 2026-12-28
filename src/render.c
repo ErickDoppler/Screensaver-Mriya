@@ -783,7 +783,7 @@ static int same_clouds(const CloudLayer *a, const CloudLayer *b) {        /* the
  * change places with them when they are done: all at once they would stop the
  * picture for a fifth of a second each time the aircraft had flown six
  * kilometres, and in every frame while the weather changes. */
-typedef struct VolJob { int on, level, far, row, slice; CloudLayer l; double cx[2], cz[2]; } VolJob;
+typedef struct VolJob { int on, level, both, row, slice; CloudLayer l; double cx[2], cz[2]; } VolJob;
 static VolJob g_job;
 #define VOL_ROWS 40                 /* a level's rows are thrown in so many goes, */
 #define VOL_SLICES 2                /* and its table filled so many slices at a go */
@@ -813,10 +813,10 @@ static void vol_step(Renderer *r) {
     }
     glDisable(GL_BLEND); glBlendEquation(GL_FUNC_ADD); glBindVertexArray(r->vao);
     j->slice += VOL_SLICES; if (j->slice < VOL_Y) return;
-    j->row = j->slice = 0; if (++j->level <= j->far) return;
+    j->row = j->slice = 0; if (++j->level <= j->both) return;
     /* done: into use, all of it together */
-    for (int k = 0; k <= j->far; ++k) { unsigned t = g_vol[k]; g_vol[k] = g_vol_next[k]; g_vol_next[k] = t; g_vol_cx[k] = j->cx[k]; g_vol_cz[k] = j->cz[k]; }
-    if (j->far) { unsigned b = g_vol_far; g_vol_far = g_vol_far_next; g_vol_far_next = b; g_vol_nfar = g_vol_nfar_next; }
+    for (int k = 0; k <= j->both; ++k) { unsigned t = g_vol[k]; g_vol[k] = g_vol_next[k]; g_vol_next[k] = t; g_vol_cx[k] = j->cx[k]; g_vol_cz[k] = j->cz[k]; }
+    if (j->both) { unsigned b = g_vol_far; g_vol_far = g_vol_far_next; g_vol_far_next = b; g_vol_nfar = g_vol_nfar_next; }
     g_vol_big = L * 0.30f * 0.50f * 1.55f; g_vol_y0 = l->base; g_vol_h = H * 1.65f; g_low = *l; ++g_vol_serial; j->on = 0;
 }
 static void vol_update(Renderer *r, const Frame *f) {
@@ -837,7 +837,7 @@ static void vol_update(Renderer *r, const Frame *f) {
     if (!g_job.on) {
         int all = !have || memcmp(l, &held, sizeof held) || c[1][0] != g_vol_cx[1] || c[1][1] != g_vol_cz[1];
         if (all || c[0][0] != g_vol_cx[0] || c[0][1] != g_vol_cz[0]) {
-            memset(&g_job, 0, sizeof g_job); g_job.on = 1; g_job.far = all; g_job.l = all ? *l : held;
+            memset(&g_job, 0, sizeof g_job); g_job.on = 1; g_job.both = all; g_job.l = all ? *l : held;
             for (int i = 0; i < 2; ++i) { g_job.cx[i] = c[i][0]; g_job.cz[i] = c[i][1]; }
         }
     }
