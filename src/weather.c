@@ -405,8 +405,8 @@ static int same_layer(const CloudLayer *a, const CloudLayer *b) {
 static int same_sky(const Sky *a, const Sky *b) { return same_layer(&a->low, &b->low) && same_layer(&a->mid, &b->mid) && fabsf(a->rain - b->rain) < 0.1f; }
 static void sky_cut(WeatherState *w) { w->sky[0] = sky_of(&w->next); w->front = 0; w->sky_cuts++; }
 
-#define FRONT_TAKES       80.f        /* seconds for the clouds to change over, horizon to horizon */
-#define FRONT_TAKES_QUICK 50.f        /* any sooner and they are seen to pop */
+#define FRONT_TAKES       40.f        /* seconds for the clouds to change over, horizon to horizon */
+#define FRONT_TAKES_QUICK 28.f        /* the user is waiting for it */
 #define FRONT_REACH       112000.f    /* metres off that it comes up, and goes out of sight */
 #define FRONT_CARRIES     84000.0     /* metres it would move the clouds, going at its full pace all the time: near by almost
                                        * as fast as it goes itself, so that they come and leave rather than grow and melt */
