@@ -313,6 +313,9 @@ void main() {
     if (vRel.x > uHole.x && vRel.x < uHole.z && vRel.z > uHole.y && vRel.z < uHole.w) discard;
     float dist = length(vRel);
 #endif
+#ifdef X_CUT
+    if (dist > 30000.0) { fragColor = vec4(0.2, 0.25, 0.3, 1.0); return; }
+#endif
     float fp = max(dist * uPixelAngle, 0.25);            // metres per pixel here
     float minw = fp * 2.0;
     vec2 w = vWorld;

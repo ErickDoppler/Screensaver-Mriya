@@ -1594,6 +1594,7 @@ void render_frame(Renderer *r, const Frame *f) {
         glBindVertexArray(r->terr_vao);
         for (int i = 0; i < g.levels; ++i) {
             TerrainLevel *lv = &g.level[i];
+            if (i > 0 && g.level[i - 1].spacing * TERRAIN_GRID * 0.5f > 30000.f && strstr(GetCommandLineA(), "X_CUTG")) break;
             u2f(p, "uOriginRel", (float)(lv->origin_x - f->cam_pos.x), (float)(lv->origin_z - f->cam_pos.z));
             u2f(p, "uOriginWorld", (float)lv->origin_x, (float)lv->origin_z);
             u1f(p, "uSpacing", lv->spacing);
@@ -1614,6 +1615,7 @@ void render_frame(Renderer *r, const Frame *f) {
         glBindVertexArray(r->terr_vao);
         for (int i = 0; i < g.levels; ++i) {
             TerrainLevel *lv = &g.level[i];
+            if (i > 0 && g.level[i - 1].spacing * TERRAIN_GRID * 0.5f > 30000.f && strstr(GetCommandLineA(), "X_CUTG")) break;
             u2f(p, "uOriginRel", (float)(lv->origin_x - f->cam_pos.x), (float)(lv->origin_z - f->cam_pos.z));
             u2f(p, "uOriginWorld", (float)lv->origin_x, (float)lv->origin_z);
             u1f(p, "uSpacing", lv->spacing);
