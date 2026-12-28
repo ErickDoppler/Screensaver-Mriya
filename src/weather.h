@@ -101,6 +101,7 @@ typedef struct WeatherState {
     float   front_t, front_len;       /* 0..1 across the sky; seconds it takes */
     double  front_dx, front_dz;       /* which way it goes */
     double  front_edge;               /* how far along that it has come, air-mass metres */
+    int     fronts;                   /* counts those that have gone over */
     int     sky_cuts;                 /* counts skies changed at a stroke, out of sight */
     double  head_x, head_z;           /* which way the aircraft goes */
     dvec3   ac_was;

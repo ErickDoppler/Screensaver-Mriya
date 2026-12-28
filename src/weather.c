@@ -438,7 +438,7 @@ static void front_step(WeatherState *w, float dt, dvec3 ac) {
         }
         w->front_edge = (ac.x - w->wind_offset_x) * w->front_dx + (ac.z - w->wind_offset_z) * w->front_dz + e;
         s = e > 0.0; all = smoothstepf(0.f, 1.f, (float)fabs(e) / FRONT_HALF);
-        if (w->front_t >= 1.f) { w->sky[0] = w->sky[1]; w->front = 0; s = 0; all = 1.f; }
+        if (w->front_t >= 1.f) { w->sky[0] = w->sky[1]; w->front = 0; w->fronts++; s = 0; all = 1.f; }
     }
     /* what of it is here, for whoever asks what the aircraft is flying through */
     w->cur.low = w->sky[s].low; w->cur.mid = w->sky[s].mid;

@@ -848,12 +848,10 @@ static void vol_update(Renderer *r, const Frame *f) {
         want[i] = ws->sky[i].low; want[i].density = want[i].erosion = 0.f;
         on[i] = (i == 0 || ws->front) && want[i].cover > 0.f && want[i].type >= 0.45f;
     }
-    static int front_was; g_sets_moved = 0;
-    if (front_was && (!ws->front || !same_clouds(&want[0], &g_set[0].low)) && (!on[0] || !g_set[0].have || !same_clouds(&want[0], &g_set[0].low)) &&
-        (!on[0] || (g_set[1].have && same_clouds(&want[0], &g_set[1].low)))) {
-        CloudSet t = g_set[0]; g_set[0] = g_set[1]; g_set[1] = t; g_set[1].have = 0; g_job.on = 0; g_sets_moved = 1;
+    static int gone; g_sets_moved = 0;
+    if (gone != ws->fronts) {
+        CloudSet t = g_set[0]; g_set[0] = g_set[1]; g_set[1] = t; g_set[1].have = 0; g_job.on = 0; g_sets_moved = 1; gone = ws->fronts;
     }
-    front_was = ws->front;
     double at[2] = { f->cam_pos.x - ws->wind_offset_x, f->cam_pos.z - ws->wind_offset_z }, c[2][2];
     for (int i = 0; i < 2; ++i) for (int a = 0; a < 2; ++a) { double step = VOL_SIZE[1] / 32.0; c[i][a] = floor(at[a] / step + 0.5) * step; }
     int at_once = 0;
