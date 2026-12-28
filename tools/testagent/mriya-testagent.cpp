@@ -48,7 +48,7 @@
 #pragma comment(lib, "pdh")
 #pragma comment(lib, "dxgi")
 
-static const int   AGENT_VERSION = 1;
+static const int   AGENT_VERSION = 2;
 static const char *AGENT_NAME    = "mriya-testagent";
 
 /* ---------------------------------------------------------------- strings */
@@ -285,10 +285,11 @@ struct GpuSampler {
     PDH_HQUERY   query = NULL;
     PDH_HCOUNTER dedicated = NULL, shared = NULL, util = NULL;
     bool         ok = false;
+    bool         found = false;     /* the process has shown up in the counters */
 
     bool start(DWORD pid) {
         if (PdhOpenQueryW(NULL, 0, &query) != ERROR_SUCCESS) return false;
-        std::wstring p = fmt("pid_%lu", pid).c_str() ? utf8_to_wide(fmt("pid_%lu", pid)) : L"";
+        std::wstring p = utf8_to_wide(fmt("pid_%lu_", pid));
         std::wstring dpath = L"\\GPU Process Memory(" + p + L"*)\\Dedicated Usage";
         std::wstring spath = L"\\GPU Process Memory(" + p + L"*)\\Shared Usage";
         std::wstring upath = L"\\GPU Engine(" + p + L"*engtype_3D)\\Utilization Percentage";
@@ -317,11 +318,15 @@ struct GpuSampler {
         return total;
     }
 
-    void sample(double *ded_mb, double *shr_mb, double *gpu_pct) {
-        if (!ok) return;
-        if (PdhCollectQueryData(query) != ERROR_SUCCESS) return;
+    /* The wildcard is expanded once, when the counter is added, and a process
+     * has no GPU instances until it has made a context. So until something is
+     * found the counters are added afresh every time. */
+    void sample(DWORD pid, double *ded_mb, double *shr_mb, double *gpu_pct) {
+        if (!found) { stop(); start(pid); }
+        if (!ok || PdhCollectQueryData(query) != ERROR_SUCCESS) return;
         *ded_mb = sum(dedicated) / (1024.0 * 1024.0);
         *shr_mb = sum(shared) / (1024.0 * 1024.0);
+        if (*ded_mb > 0.0 || *shr_mb > 0.0) found = true;
         *gpu_pct = sum(util);
     }
 
@@ -432,7 +437,7 @@ static void watch_run(int id, HANDLE process, DWORD pid, int timeout_s) {
     for (;;) {
         DWORD w = WaitForSingleObject(process, 250);
         double ded = 0, shr = 0, pct = 0;
-        gpu.sample(&ded, &shr, &pct);
+        gpu.sample(pid, &ded, &shr, &pct);
         {
             std::lock_guard<std::mutex> lock(g_runs_mutex);
             Run *r = find_run(id);
