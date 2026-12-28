@@ -863,6 +863,8 @@ static void vol_update(Renderer *r, const Frame *f) {
         if (i == 0 && on[0] && !q->have) at_once = 1;         /* a cut: they were there all along */
     }
     if (at_once && g_job.on && g_job.set) g_job.on = 0;
+    for (int turn = r->frame_index <= 1 ? 0 : 1; turn < 2; ++turn) {      /* begun in the middle of a change: both skies at once */
+    if (r->frame_index <= 1) at_once = 1;
     /* the one that is missing first, then whichever the eye has left behind */
     for (int go = 0; go < 2 && !g_job.on; ++go) for (int i = 0; i < 2 && !g_job.on; ++i) {
         CloudSet *q = &g_set[i];
@@ -875,6 +877,7 @@ static void vol_update(Renderer *r, const Frame *f) {
         float v = v3_len(g_air_v), within = fminf(g_set[g_job.set].have ? (ws->front ? 2.5f : 5.f) : 1.2f, 4500.f / fmaxf(v, 1.f)); int steps = 2 * (VOL_ROWS + VOL_Y / VOL_SLICES), n = (int)ceilf(steps * fminf(g_air_dt, 0.1f) / within);
         if (at_once) n = steps; else if (n > 12) n = 12;
         while (n-- > 0 && g_job.on) vol_step(r);
+    }
     }
     for (int i = 0; i < 2; ++i) g_set[i].on = on[i];
 }
