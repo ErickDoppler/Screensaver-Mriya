@@ -655,6 +655,8 @@ static vec3 ground_albedo(const Weather *w) {
 
 /* --- the ground, shaded once a pixel: its distance first, then the shading,
  * then the multisampled ground only picks its colour up from there --------- */
+static unsigned g_thc, g_thf; static int g_thw, g_thh;
+static int mist_on(void) { static int on = -1; if (on < 0) on = strstr(GetCommandLineA(), "--x-mist") != NULL; return on; }
 static unsigned g_tg, g_ttc, g_tgf, g_ttf, g_trb, g_p_tgeo, g_p_tshade, g_p_tput; static int g_tgw, g_tgh;
 static const char *TGEO_F = "in vec3 vRel; in vec2 vWorld; in float vH; uniform vec4 uHole; out float o;\n"
 "void main(){ if (vRel.x > uHole.x && vRel.x < uHole.z && vRel.z > uHole.y && vRel.z < uHole.w) discard; o = length(vRel); }\n";
@@ -679,6 +681,8 @@ static void tdefer_targets(Renderer *r) {
     glGenRenderbuffers(1, &g_trb); glBindRenderbuffer(GL_RENDERBUFFER, g_trb); glRenderbufferStorage(GL_RENDERBUFFER, GL_DEPTH_COMPONENT24, r->w, r->h);
     g_tgf = make_fbo(g_tg, 0); glBindFramebuffer(GL_FRAMEBUFFER, g_tgf); glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, GL_RENDERBUFFER, g_trb);
     g_ttf = make_fbo(g_ttc, 0);
+    del_tex(&g_thc); del_fbo(&g_thf); g_thw = (r->w + 1) / 2; g_thh = (r->h + 1) / 2;
+    g_thc = make_tex2d(g_thw, g_thh, GL_RGBA16F, GL_RGBA, GL_FLOAT, GL_LINEAR, GL_CLAMP_TO_EDGE); g_thf = make_fbo(g_thc, 0);
 }
 static int tdefer_on(void) { static int on = -1; if (on < 0) on = strstr(GetCommandLineA(), "--x-defer") != NULL; return on; }
 static void set_clouds(unsigned p, const Frame *f) {
@@ -1582,7 +1586,16 @@ void render_frame(Renderer *r, const Frame *f) {
                     glDisable(GL_DEPTH_TEST); glBindFramebuffer(GL_FRAMEBUFFER, g_ttf);
                     unsigned sp = g_p_tshade; glUseProgram(sp); tex(sp, "uGDist", 14, GL_TEXTURE_2D, g_tg); um3(sp, "uCamBasis", f->cam_basis);
                     u2f(sp, "uTanLo", f->tan_l, f->tan_d); u2f(sp, "uTanHi", f->tan_r, f->tan_u);
-                    glBindVertexArray(r->vao); prof_mark("ground shade"); draw_fullscreen(); prof_mark("ground put");
+                    glBindVertexArray(r->vao);
+                    const TerrainParams *ta = f->tp, *tb = ta->to ? ta->to : ta; float tm = ta->to ? ta->biome_mix : 0.f;
+                    float top = 150.f + (ta->base + ta->cont_amp + ta->hill_amp) * (1.f - tm) + (tb->base + tb->cont_amp + tb->hill_amp) * tm;
+                    if (mist_on()) {
+                        prof_mark("far ground"); tex(sp, "uCoarse", 13, GL_TEXTURE_2D, 0); glBindFramebuffer(GL_FRAMEBUFFER, g_thf); glViewport(0, 0, g_thw, g_thh);
+                        u4f(sp, "uMist", 1.f, top, 1.f, 0.f); draw_fullscreen();
+                        glBindFramebuffer(GL_FRAMEBUFFER, g_ttf); glViewport(0, 0, r->w, r->h); tex(sp, "uCoarse", 13, GL_TEXTURE_2D, g_thc); u4f(sp, "uMist", 1.f, top, 2.f, 0.f);
+                    } else u4f(sp, "uMist", 0.f, 0.f, 0.f, 0.f);
+                    prof_mark("ground shade"); draw_fullscreen(); prof_mark("ground put");
+
                     glEnable(GL_DEPTH_TEST); glBindFramebuffer(GL_FRAMEBUFFER, r->f_ms);
                 } else {
                     glBindFramebuffer(GL_FRAMEBUFFER, g_tgf); glViewport(0, 0, r->w, r->h); glClearColor(0.f, 0.f, 0.f, 0.f); glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
@@ -1591,6 +1604,7 @@ void render_frame(Renderer *r, const Frame *f) {
                 if (pass) { tex(p, "uGDist", 14, GL_TEXTURE_2D, g_tg); tex(p, "uGround", 13, GL_TEXTURE_2D, g_ttc); }
                 glUniform3f(loc(p, "uCamWorld"), (float)f->cam_pos.x, (float)f->cam_pos.y, (float)f->cam_pos.z);
                 um4(p, "uViewProj", &vp_terr); u1f(p, "uGridN", (float)TERRAIN_GRID);
+                u1f(p, "uFlatFar", mist_on() && f->tp->mtn_amp <= 0.f && !f->tp->to ? 1.f : 0.f);
         glBindVertexArray(r->terr_vao);
         for (int i = 0; i < g.levels; ++i) {
             TerrainLevel *lv = &g.level[i];

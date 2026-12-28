@@ -303,20 +303,9 @@ float aircraft_shadow(vec3 rel) {
     return 1.0 - occ / 8.0 * 0.85 * uAcShadowOn;
 }
 
-void main() {
-#ifdef DEFERRED
-    float dist = texelFetch(uGDist, ivec2(gl_FragCoord.xy), 0).r;
-    if (dist <= 0.0) { fragColor = vec4(0.0); return; }
-    vRel = normalize(uCamBasis * vec3(mix(uTanLo, uTanHi, gl_FragCoord.xy / uRes), -1.0)) * dist;
-    vWorld = uCamWorld.xz + vRel.xz;
-#else
-    if (vRel.x > uHole.x && vRel.x < uHole.z && vRel.z > uHole.y && vRel.z < uHole.w) discard;
-    float dist = length(vRel);
-#endif
-#ifdef X_CUT
-    if (dist > 30000.0) { fragColor = vec4(0.2, 0.25, 0.3, 1.0); return; }
-#endif
-    float fp = max(dist * uPixelAngle, 0.25);            // metres per pixel here
+// The ground's light at vRel, seen through the air. `wide`: how many pixels across one answer serves.
+vec3 ground(float dist, vec2 suv, float wide) {
+    float fp = max(dist * uPixelAngle * wide, 0.25);            // metres per pixel here
     float minw = fp * 2.0;
     vec2 w = vWorld;
 
@@ -338,7 +327,6 @@ void main() {
 #endif
 #endif
     vec3 V = -vRel / dist;
-    vec2 suv = gl_FragCoord.xy / uRes;
 
     float rkm = ATM_BOTTOM + max(h, 0.0) * 0.001;
     vec3 sun = uLightIllum * transmittance(rkm, uLightDir.y);
@@ -430,8 +418,57 @@ void main() {
     vec3 S, T;
     aerial(suv, dist, S, T);
     col = col * T + S;
+    return col;
+}
+
+#ifdef DEFERRED
+// A mist lies over the far country, up to uMist.y metres: thin at first, a
+// veil at 30 km, and by 100 km there is nothing to see but the mist, which is
+// the colour of the sky at the horizon. Under it the ground is worked out one
+// pixel in four, and past it not at all. What stands out of it stays sharp.
+uniform vec4 uMist;                 // on, its top, the pass: 1 the coarse far ground, 2 the picture
+uniform sampler2D uCoarse;
+const float kCoarse = 30000.0, kSlab = 100000.0;
+float mist_over(float dist) {
+    float a = max(dist - 18000.0, 0.0) / 30000.0;
+    return max(1.0 - exp(-pow(a, 1.4)), smoothstep(70000.0, kSlab, dist));
+}
+vec3 mist_colour(vec3 d) {
+    float dip = -sqrt(2.0 * max(uCamWorld.y, 1.0) / EARTH_R);
+    return textureLod(uSkyView, skyview_uv(normalize(vec3(normalize(d.xz), dip + 0.004).xzy), cam_rkm()), 0.0).rgb;
+}
+#endif
+
+void main() {
+#ifdef DEFERRED
+    bool coarse = uMist.z == 1.0;
+    ivec2 px = ivec2(gl_FragCoord.xy);
+    if (coarse) px = min(px * 2, ivec2(uRes) - 1);
+    float dist = texelFetch(uGDist, px, 0).r;
+    if (dist <= 0.0) { fragColor = vec4(0.0); return; }
+    vec2 suv = (vec2(px) + 0.5) / uRes;
+    vRel = normalize(uCamBasis * vec3(mix(uTanLo, uTanHi, suv), -1.0)) * dist;
+    vWorld = uCamWorld.xz + vRel.xz;
+    if (uMist.x <= 0.0) { fragColor = vec4(ground(dist, suv, 1.0), 1.0); return; }
+    float up = vRel.y + uCamWorld.y + dot(vRel.xz, vRel.xz) / (2.0 * EARTH_R);
+    float deep = 1.0 - smoothstep(uMist.y, uMist.y + 900.0, up);
+    if (coarse) {
+        fragColor = dist < kCoarse * 0.95 || dist > kSlab * 1.05 || deep <= 0.0 ? vec4(0.0) : vec4(ground(dist, suv, 2.0), 1.0);
+        return;
+    }
+    float m = mist_over(dist) * deep;
+    vec3 col = vec3(0.0);
+    if (m < 0.999) {
+        vec4 c = vec4(0.0);
+        if (dist > kCoarse && deep > 0.0) c = textureLod(uCoarse, (vec2(px) * 0.5 + 0.5) / vec2(textureSize(uCoarse, 0)), 0.0);
+        col = c.a > 0.99 ? c.rgb : ground(dist, suv, 1.0);
+    }
+    if (m > 0.0) col = mix(col, mist_colour(vRel), m);
     fragColor = vec4(col, 1.0);
-#ifndef DEFERRED
+#else
+    if (vRel.x > uHole.x && vRel.x < uHole.z && vRel.z > uHole.y && vRel.z < uHole.w) discard;
+    float dist = length(vRel);
+    fragColor = vec4(ground(dist, gl_FragCoord.xy / uRes, 1.0), 1.0);
     fragDist = vec4(dist, 0.0, 0.0, 1.0);
 #endif
 }

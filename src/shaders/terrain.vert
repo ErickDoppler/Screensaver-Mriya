@@ -8,6 +8,7 @@ uniform vec2  uOriginRel;     // level vertex (0,0), relative to the camera (x, 
 uniform vec2  uOriginWorld;   // and in the world
 uniform float uSpacing;
 uniform float uGridN;
+uniform float uFlatFar;       // 1: low country, which past 30 km is flat under the mist
 uniform mat4  uViewProj;      // rotation + projection, camera at the origin
 
 out vec3 vRel;
@@ -34,7 +35,8 @@ void main() {
     // this is 2 x spacing at its inner edge and 4 x at its rim), and two
     // neighbouring levels work out the same value along their shared edge.
     float mw = max(cheb * 8.0 / uGridN, uSpacing * 2.0);
-    float h = terrain_height(world, mw);
+    float flat_ = uFlatFar * smoothstep(24000.0, 30000.0, cheb);
+    float h = flat_ >= 1.0 ? uT0.x : mix(terrain_height(world, mw), uT0.x, flat_);
     // the earth curves away: a point 100 km off sits 785 m lower
     float y = max(h, 0.0) - uCamWorld.y - d2 / (2.0 * EARTH_R);
     vRel = vec3(rel.x, y, rel.y);
