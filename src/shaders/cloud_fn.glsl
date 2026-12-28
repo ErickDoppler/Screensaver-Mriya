@@ -90,6 +90,9 @@ float folds(float widest, float most, float otherwise) {
     return clamp(1.0 + log(widest / gSmall) * 1.3745, 0.0, most);      // each is 2.07 times finer than the last
 }
 float billow(vec3 p, float fine) {
+#ifdef X_NOB
+    return 0.5;
+#endif
     if (fine <= 0.0) return 0.5;                                           // what they come to on the whole
     // bent by a wave over a wave, and turned aslant each time: no lattice left to see
     // (gently: bent harder than this the folds are drawn out into hairs)

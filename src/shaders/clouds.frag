@@ -190,6 +190,7 @@ void main() {
     float T = 1.0;
     float tw = 0.0, ww = 0.0;
     vec4 xs = vec4(0.0);
+    int guards = 0;
 
     // The neighbours' rays, in a form good for any step.
     const float C = 400.0;
@@ -250,6 +251,7 @@ void main() {
         vec2 gdir = rd.xz * (512.0 / uWMSize), g0 = (uCamWorld.xz - uAirOffset - uWMCenter) * (512.0 / uWMSize) + 256.0;
         vec2 inv = 1.0 / mix(gdir, vec2(1e-9), lessThan(abs(gdir), vec2(1e-9)));
         for (int guard = 0; guard < 400; ++guard) {
+            ++guards;
             if (i >= uSteps || t >= t1 || T < 0.01) break;
             float dt = (t + C) * k;
             if (uSkip > 0.5) {
@@ -323,6 +325,9 @@ void main() {
               float lt = uLow0.x + (uLow0.y - uLow0.x) * (uLow0.w < 0.3 ? mix(0.55, 1.05, w2.g) : mix(0.35, 1.0, w2.g)); float lm = uMid0.x + (uMid0.y - uMid0.x) * (uMid0.w < 0.3 ? 0.95 : 0.87);
               bool e1 = w2.r >= 0.01 && al >= uLow0.x && al <= lt, e2 = uMid0.z > 0.0 && w2.b >= 0.01 && al >= uMid0.x && al <= lm;
               xs += vec4(1.0, (e1 || e2) ? 1.0 : 0.0, d > 0.0 ? 1.0 : 0.0, max(abs(uv2.x - 0.5), abs(uv2.y - 0.5)) > 0.5 ? 1.0 : 0.0); }
+#endif
+#ifdef X_COUNT
+            xs.x += 1.0; if (d > 0.0) xs.z += 1.0;
 #endif
             if (d > 0.0 || rd_ > 0.0) {
                 float sigma = d * CLOUD_EXT + rd_;
@@ -414,6 +419,9 @@ void main() {
     fragDepth = vec4(ww > 0.0 ? tw / ww : min(scene_t, 1e6), 0.0, 0.0, 1.0);
 #ifdef X_SHOW
     if (uPass == 2.0) frag.rgb = mix(frag.rgb, vec3(0.5, 0.0, 0.0), 0.7);
+#endif
+#ifdef X_COUNT
+    frag = vec4(xs.x, xs.z, float(guards), 1.0);
 #endif
 #if defined(X_STAT) || defined(X_MISS)
     frag = vec4(1.0, xs.yzw);

@@ -1786,6 +1786,7 @@ void render_frame(Renderer *r, const Frame *f) {
             glBindFramebuffer(GL_FRAMEBUFFER, lf); glViewport(0, 0, hw, hh); u1f(p, "uPass", 1.f);
             tex(p, "uLowC", 11, GL_TEXTURE_2D, 0); tex(p, "uLowD", 12, GL_TEXTURE_2D, 0);
             draw_fullscreen();
+            if (strstr(GetCommandLineA(), "X_COUNT") && r->frame_index == 20) { int n = hw * hh; float *b = malloc((size_t)n * 16); double q[4] = {0}; glReadPixels(0, 0, hw, hh, GL_RGBA, GL_FLOAT, b); for (int i = 0; i < n * 4; ++i) q[i & 3] += b[i]; free(b); plat_log("COUNT samples %.2f  in cloud %.2f  turns of the loop %.2f", q[0] / n, q[1] / n, q[2] / n); }
             prof_mark("cloud edges");
             glBindFramebuffer(GL_FRAMEBUFFER, r->f_clouds); glViewport(0, 0, r->cw, r->ch); u1f(p, "uPass", 2.f);
             tex(p, "uLowC", 11, GL_TEXTURE_2D, lc); tex(p, "uLowD", 12, GL_TEXTURE_2D, ld);
