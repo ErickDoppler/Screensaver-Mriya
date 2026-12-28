@@ -302,10 +302,15 @@ void main() {
 
     // height and normal at this pixel, with the detail it can hold
     float e = max(fp, 0.5);
+#ifdef X_TH
+    float h = vH;
+    vec3 n = normalize(cross(dFdy(vRel), dFdx(vRel))); if (n.y < 0.0) n = -n;
+#else
     float h = terrain_height(w, minw);
     float hx = terrain_height(w + vec2(e, 0.0), minw);
     float hz = terrain_height(w + vec2(0.0, e), minw);
     vec3 n = normalize(vec3(h - hx, e, h - hz));
+#endif
     vec3 V = -vRel / dist;
     vec2 suv = gl_FragCoord.xy / uRes;
 
@@ -372,7 +377,11 @@ void main() {
     } else {
         // --- land ------------------------------------------------------------
         float snow_amt, em;
+#ifdef X_TA
+        vec3 alb = vec3(0.1); snow_amt = 0.0; em = 0.0;
+#else
         vec3 alb = land_albedo(w, h, n, fp, snow_amt, em);
+#endif
         float ndl = saturate(dot(n, uLightDir));
         float ndm = saturate(dot(n, uMoonDir2));
         vec3 diff = alb / PI * (sun * ndl * shadow + moon * ndm);

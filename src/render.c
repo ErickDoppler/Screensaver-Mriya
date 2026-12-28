@@ -1,3 +1,8 @@
+#define WIN32_LEAN_AND_MEAN
+#define NOMINMAX
+#include <windows.h>
+#undef near
+#undef far
 #include "render.h"
 #include "gl_loader.h"
 #include "platform.h"
@@ -59,6 +64,8 @@ static unsigned compile(GLenum type, const char *const *parts, int n, const char
     const char *src[16];
     int k = 0;
     src[k++] = "#version 330 core\n";
+    static char xd[512]; { const char *q = strstr(GetCommandLineA(), "--x-def="); xd[0] = 0; if (q) { q += 8; while (*q && *q != 32) { char w[40]; int j = 0; while (*q && *q != 32 && *q != 44 && j < 39) w[j++] = *q++; w[j] = 0; strcat(xd, "#define "); strcat(xd, w); strcat(xd, " 1\n"); if (*q == 44) ++q; } } }
+    src[k++] = xd;
     for (int i = 0; i < n && k < 16; ++i) src[k++] = parts[i];
     /* MR_DUMP_SHADERS=<folder>: write each shader as the driver gets it, for
      * checking with a strict compiler (glslangValidator) */
@@ -447,6 +454,7 @@ int render_init(Renderer *r, int quality) {
 void render_set_eye(Renderer *r, int eye) { r->eye = (eye > 0 && eye < MR_EYES) ? eye : 0; }
 
 void render_resize(Renderer *r, int w, int h) {
+    { const char *q = strstr(GetCommandLineA(), "--x-steps="); if (q) r->q.cloud_steps = atoi(q + 10); q = strstr(GetCommandLineA(), "--x-cscale="); if (q) r->q.cloud_scale = atoi(q + 11) / 100.f; }
     r->width = w > 1 ? w : 1;
     r->height = h > 1 ? h : 1;
     r->w = (int)(r->width * r->q.scale + 0.5f);
@@ -490,6 +498,7 @@ static void ensure_targets(Renderer *r) {
 
     /* The multisampled scene: four samples a pixel, two past ~1440p where the
      * pixels are small anyway and four would cost half a gigabyte. */
+    { const char *xs = strstr(GetCommandLineA(), "--x-samples="); if (xs) r->q.samples = atoi(xs + 12); }
     r->samples = (long)r->w * r->h > 4200000L ? 2 : 4;
     if (r->q.samples < r->samples) r->samples = r->q.samples;
     {
@@ -805,8 +814,91 @@ int render_project_dir(const Frame *f, float aspect, vec3 dir, float *u, float *
 /* ============================================================================
  * The frame.
  * ========================================================================== */
+/* --- where the clouds are: lowest and highest cloud over each patch, and a
+ * pyramid of it. Stored as (-low, high) for each layer, so one max() does. */
+#define OCC_N 512
+#define OCC_MIPS 7
+static unsigned g_occ_raw, g_occ, g_occ_fraw, g_occ_f[OCC_MIPS], g_p_occ, g_p_dil, g_p_down;
+static float g_occ_key[32]; static int g_occ_builds; static int g_skip_on;
+static const char *OCC_BUILD =
+"in vec2 vUV; out vec4 o;\n"
+"bool any_cloud(vec3 q, float a, vec4 l0, vec4 l1, float c, float h) { gLod = 0.0; gDx = vec3(1e-3);\n"
+" if (layer_density(q, a, l0, l1, c, h, 0.0) > 0.0) return true;\n"
+" gDx = vec3(l1.y * 3000.0 / 128.0 * 1.6, 0.0, 0.0); return layer_density(q, a, l0, l1, c, h, 0.0) > 0.0; }\n"
+"void main(){ vec4 r = vec4(-3e4); float tx = uWMSize / 512.0; vec2 c = floor(vUV * 512.0);\n"
+" for (int y = 0; y < 4; ++y) for (int x = 0; x < 4; ++x) {\n"
+"  vec2 air = uWMCenter + (c + (vec2(x, y) + 0.5) * 0.25 - 256.0) * tx; vec4 w = weather_at(air);\n"
+"  if (w.a > 0.0 && uRain > 0.0) r.xy = max(r.xy, vec2(2e4, uLow0.x + 200.0));\n"
+"  if (w.r >= 0.01) { float dz = (uLow0.y * 1.05 - uLow0.x) / 64.0;\n"
+"   for (int k = 0; k < 64; ++k) { float a = uLow0.x + (float(k) + 0.5) * dz;\n"
+"    if (any_cloud(vec3(air.x, a, air.y), a, uLow0, uLow1, w.r, w.g)) r.xy = max(r.xy, vec2(-(a - dz * 1.5), a + dz * 1.5)); } }\n"
+"  if (uMid0.z > 0.0 && w.b >= 0.01) { float dz = (uMid0.y * 1.05 - uMid0.x) / 24.0;\n"
+"   for (int k = 0; k < 24; ++k) { float a = uMid0.x + (float(k) + 0.5) * dz;\n"
+"    if (any_cloud(vec3(air.x + 5000.0, a, air.y + 3000.0), a, uMid0, uMid1, w.b, 0.8)) r.zw = max(r.zw, vec2(-(a - dz * 1.5), a + dz * 1.5)); } }\n"
+" } o = r; }\n";
+static const char *OCC_DIL =
+"uniform sampler2D uSrc; out vec4 o; void main(){ ivec2 p = ivec2(gl_FragCoord.xy); vec4 r = vec4(-3e4);\n"
+" for (int y = -1; y <= 1; ++y) for (int x = -1; x <= 1; ++x) r = max(r, texelFetch(uSrc, clamp(p + ivec2(x, y), ivec2(0), ivec2(511)), 0)); o = r; }\n";
+static const char *OCC_DOWN =
+"uniform sampler2D uSrc; uniform float uLod; out vec4 o; void main(){ ivec2 p = ivec2(gl_FragCoord.xy) * 2; int l = int(uLod);\n"
+" o = max(max(texelFetch(uSrc, p, l), texelFetch(uSrc, p + ivec2(1, 0), l)), max(texelFetch(uSrc, p + ivec2(0, 1), l), texelFetch(uSrc, p + ivec2(1, 1), l))); }\n";
+static void set_clouds(unsigned p, const Frame *f);
+static void set_cloud_tex(unsigned p, Renderer *r, int first_unit);
+static void occ_update(Renderer *r, const Frame *f) {
+    const Weather *w = f->wx; const WeatherState *ws = f->ws;
+    if (!g_occ) {
+        const char *vs[] = { shader_common_glsl, shader_post_vert };
+        const char *f1[] = { shader_common_glsl, shader_cloud_fn_glsl, OCC_BUILD }, *f2[] = { shader_common_glsl, OCC_DIL }, *f3[] = { shader_common_glsl, OCC_DOWN };
+        g_p_occ = render_program(vs, 2, f1, 3, "occ"); g_p_dil = render_program(vs, 2, f2, 2, "occdil"); g_p_down = render_program(vs, 2, f3, 2, "occdown");
+        g_occ_raw = make_tex2d(OCC_N, OCC_N, GL_RGBA16F, GL_RGBA, GL_FLOAT, GL_NEAREST, GL_CLAMP_TO_EDGE); g_occ_fraw = make_fbo(g_occ_raw, 0);
+        glGenTextures(1, &g_occ); glBindTexture(GL_TEXTURE_2D, g_occ);
+        for (int i = 0; i < OCC_MIPS; ++i) glTexImage2D(GL_TEXTURE_2D, i, GL_RGBA16F, OCC_N >> i, OCC_N >> i, 0, GL_RGBA, GL_FLOAT, NULL);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAX_LEVEL, OCC_MIPS - 1);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST_MIPMAP_NEAREST); glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE); glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+        glGenFramebuffers(OCC_MIPS, g_occ_f);
+        for (int i = 0; i < OCC_MIPS; ++i) { glBindFramebuffer(GL_FRAMEBUFFER, g_occ_f[i]); glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, g_occ, i); }
+    }
+    float texel = WEATHER_SIZE / WEATHER_N, key[32]; memset(key, 0, sizeof key);
+    key[0] = (float)floor((f->cam_pos.x - ws->wind_offset_x) / texel); key[1] = (float)floor((f->cam_pos.z - ws->wind_offset_z) / texel);
+    memcpy(key + 2, &w->low, sizeof w->low); memcpy(key + 2 + sizeof w->low / 4, &w->mid, sizeof w->mid); key[30] = w->rain; key[31] = w->snow;
+    if (!memcmp(key, g_occ_key, sizeof key)) return;
+    memcpy(g_occ_key, key, sizeof key); g_occ_builds++;
+    glBindFramebuffer(GL_FRAMEBUFFER, g_occ_fraw); glViewport(0, 0, OCC_N, OCC_N);
+    glUseProgram(g_p_occ); set_clouds(g_p_occ, f); set_cloud_tex(g_p_occ, r, 0); draw_fullscreen();
+    glBindFramebuffer(GL_FRAMEBUFFER, g_occ_f[0]); glUseProgram(g_p_dil); tex(g_p_dil, "uSrc", 0, GL_TEXTURE_2D, g_occ_raw); draw_fullscreen();
+    glUseProgram(g_p_down);
+    for (int i = 1; i < OCC_MIPS; ++i) {
+        tex(g_p_down, "uSrc", 0, GL_TEXTURE_2D, g_occ); u1f(g_p_down, "uLod", (float)(i - 1));
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_BASE_LEVEL, i - 1); glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAX_LEVEL, i - 1); u1f(g_p_down, "uLod", 0.f);
+        glBindFramebuffer(GL_FRAMEBUFFER, g_occ_f[i]); glViewport(0, 0, OCC_N >> i, OCC_N >> i); draw_fullscreen();
+    }
+    glBindTexture(GL_TEXTURE_2D, g_occ); glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_BASE_LEVEL, 0); glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAX_LEVEL, OCC_MIPS - 1);
+}
+/* --- scratch profiler: one TIME_ELAPSED query per pass, read back at once --- */
+#define PROF_MAX 24
+static GLuint g_pq[PROF_MAX]; static const char *g_pn[PROF_MAX];
+static double g_plast; static double g_ps[PROF_MAX]; static int g_pc, g_pframes, g_popen;
+static void prof_begin(void) { if (!g_pq[0]) glGenQueries(PROF_MAX, g_pq); g_pc = 0; g_popen = 0; }
+static void prof_mark(const char *n) {
+    if (g_popen) glEndQuery(GL_TIME_ELAPSED);
+    if (g_pc >= PROF_MAX) { g_popen = 0; return; }
+    g_pn[g_pc] = n; glBeginQuery(GL_TIME_ELAPSED, g_pq[g_pc++]); g_popen = 1;
+}
+static void prof_end(void) {
+    if (g_popen) glEndQuery(GL_TIME_ELAPSED);
+    g_popen = 0; ++g_pframes; g_plast = 0;
+    for (int i = 0; i < g_pc; ++i) { GLuint64 ns = 0; glGetQueryObjectui64v(g_pq[i], GL_QUERY_RESULT, &ns);
+        g_plast += ns / 1e6; if (g_pframes > 10) g_ps[i] += ns / 1e6; }
+}
+static void prof_report(void) {
+    double t = 0; int n = g_pframes - 10; if (n < 1) return;
+    for (int i = 0; i < g_pc; ++i) t += g_ps[i] / n;
+    for (int i = 0; i < g_pc; ++i) plat_log("PASS %-16s %8.2f ms", g_pn[i], g_ps[i] / n);
+    plat_log("PASS %-16s %8.2f ms over %d frames", "TOTAL", t, n);
+}
 void render_frame(Renderer *r, const Frame *f) {
-    gpu_timer_begin(r);
+    prof_begin(); prof_mark("atmosphere");
     ensure_targets(r);
     r->frame_index++;
     const Weather *w = f->wx;
@@ -866,6 +958,7 @@ void render_frame(Renderer *r, const Frame *f) {
     u2f(r->p_aerial, "uTanHi", f->tan_r, f->tan_u);
     draw_fullscreen();
 
+    prof_mark("weather+cshadow");
     /* --- 2. weather map and cloud shadows ------------------------------------ */
     glBindFramebuffer(GL_FRAMEBUFFER, r->f_weather);
     glViewport(0, 0, WEATHER_N, WEATHER_N);
@@ -894,6 +987,7 @@ void render_frame(Renderer *r, const Frame *f) {
     u1f(r->p_cshadow, "uHMax", hmax);
     draw_fullscreen();
 
+    prof_mark("probe");
     /* --- 3. the probe --------------------------------------------------------- */
     vec3 ac_rel = dv3_to_v3(dv3_sub(f->ac_pos, f->cam_pos));
     glBindFramebuffer(GL_FRAMEBUFFER, r->f_probe);
@@ -919,6 +1013,7 @@ void render_frame(Renderer *r, const Frame *f) {
     }
     draw_fullscreen();
 
+    prof_mark("shadow map");
     /* --- 4. the aircraft's shadow map ----------------------------------------- */
     mat4 shadow_vp = m4_identity();
     float shadow_on = L.key_dir.y > -0.02f ? 1.f : 0.f;
@@ -954,6 +1049,7 @@ void render_frame(Renderer *r, const Frame *f) {
         }
     }
 
+    prof_mark("scene clear");
     /* --- 5. the opaque scene ---------------------------------------------------- */
     NavLight nl[7];
     nav_lights(f, nl, L.pre);
@@ -997,6 +1093,7 @@ void render_frame(Renderer *r, const Frame *f) {
         terrain_grid_layout(&g, f->cam_pos.x, f->cam_pos.z, fmaxf(f->agl, 50.f), TERRAIN_REACH,
                             &r->terrain_s0);
         unsigned p = r->p_terrain;
+        prof_mark("terrain");
         glUseProgram(p);
         set_atmo(p, w);
         set_luts(p, r, 0);
@@ -1057,6 +1154,7 @@ void render_frame(Renderer *r, const Frame *f) {
     glDepthMask(GL_FALSE);
     {
         unsigned p = r->p_sky;
+        prof_mark("sky");
         glUseProgram(p);
         set_atmo(p, w);
         set_luts(p, r, 0);
@@ -1090,6 +1188,7 @@ void render_frame(Renderer *r, const Frame *f) {
     r->view_proj = vp_ac;
     {
         unsigned p = r->p_aircraft;
+        prof_mark("aircraft");
         glUseProgram(p);
         set_atmo(p, w);
         set_luts(p, r, 0);
@@ -1141,6 +1240,7 @@ void render_frame(Renderer *r, const Frame *f) {
     }
     glDisable(GL_DEPTH_TEST);
 
+    prof_mark("msaa resolve");
     /* --- 5b. fold the samples: colour averaged, distance the nearest, depth
      * from one sample for what is drawn on top later ------------------------------ */
     glDisable(GL_DEPTH_TEST);
@@ -1156,6 +1256,9 @@ void render_frame(Renderer *r, const Frame *f) {
     glBlitFramebuffer(0, 0, r->w, r->h, 0, 0, r->w, r->h, GL_DEPTH_BUFFER_BIT, GL_NEAREST);
     glBindFramebuffer(GL_FRAMEBUFFER, 0);
 
+    prof_mark("cloud map");
+    { static int on = -1; if (on < 0) on = strstr(GetCommandLineA(), "--x-noskip") == NULL; g_skip_on = on; if (on) occ_update(r, f); }
+    prof_mark("cloud march");
     /* --- 6. the clouds ------------------------------------------------------------ */
     glBindFramebuffer(GL_FRAMEBUFFER, r->f_clouds);
     glViewport(0, 0, r->cw, r->ch);
@@ -1176,6 +1279,7 @@ void render_frame(Renderer *r, const Frame *f) {
         u2f(p, "uFullRes", (float)r->w, (float)r->h);
         u1f(p, "uFrame", (float)(r->frame_index % 64u));
         glUniform1i(loc(p, "uSteps"), r->q.cloud_steps);
+        u1f(p, "uSkip", (float)g_skip_on); if (g_occ) tex(p, "uOcc", 10, GL_TEXTURE_2D, g_occ);
         /* far enough that the deck fades out past where it matters, and the
          * fade is wide: a short one bands on a deck seen at a grazing angle */
         u1f(p, "uMaxDist", clampf(80000.f + (float)f->cam_pos.y * 12.f, 80000.f, 200000.f));
@@ -1195,6 +1299,8 @@ void render_frame(Renderer *r, const Frame *f) {
         draw_fullscreen();
     }
 
+    prof_mark("cloud taa");
+    if ((strstr(GetCommandLineA(), "X_STAT") || strstr(GetCommandLineA(), "X_MISS")) && r->frame_index == 20) { int n = r->cw * r->ch; float *b = malloc((size_t)n * 16); double s[4] = {0}; glBindFramebuffer(GL_FRAMEBUFFER, r->f_clouds); glReadPixels(0, 0, r->cw, r->ch, GL_RGBA, GL_FLOAT, b); for (int i = 0; i < n * 4; ++i) s[i & 3] += b[i]; free(b); plat_log("STAT a %.4f  b %.4f  c %.4f  d %.4f  (map %.0f m)", s[0]/n, s[1]/n, s[2]/n, s[3]/n, (double)WEATHER_SIZE); }
     /* --- 6b. accumulate them over frames -------------------------------------------- */
     {
         int ey = r->eye;
@@ -1229,6 +1335,7 @@ void render_frame(Renderer *r, const Frame *f) {
         r->prev_tan_d[ey] = f->tan_d; r->prev_tan_u[ey] = f->tan_u;
     }
 
+    prof_mark("composite+fx");
     /* --- 7. composite and what goes on top ------------------------------------------ */
     glBindFramebuffer(GL_FRAMEBUFFER, r->f_comp);
     glViewport(0, 0, r->w, r->h);
@@ -1436,6 +1543,7 @@ void render_frame(Renderer *r, const Frame *f) {
     glDepthMask(GL_TRUE);
     glDisable(GL_DEPTH_TEST);
 
+    prof_mark("lum+bloom");
     /* --- 8. the eye, the glow, the picture ----------------------------------------- */
     glBindFramebuffer(GL_FRAMEBUFFER, r->f_lum);
     glViewport(0, 0, LUM_N, LUM_N);
@@ -1488,6 +1596,7 @@ void render_frame(Renderer *r, const Frame *f) {
         r->f_ldr = make_fbo(r->t_ldr, 0);
         r->ldr_w = r->width; r->ldr_h = r->height;
     }
+    prof_mark("final");
     glBindFramebuffer(GL_FRAMEBUFFER, r->f_ldr);
     glViewport(0, 0, r->width, r->height);
     {
@@ -1525,6 +1634,7 @@ void render_frame(Renderer *r, const Frame *f) {
         draw_fullscreen();
     }
     /* grain and the fade, onto the screen - or into the headset's own image */
+    prof_mark("present");
     glBindFramebuffer(GL_FRAMEBUFFER, f->target_fbo);
     glViewport(0, 0, r->width, r->height);
     {
@@ -1597,13 +1707,14 @@ void render_frame(Renderer *r, const Frame *f) {
         glBindBuffer(GL_ARRAY_BUFFER, 0);
     }
 
-    gpu_timer_end(r);
+    prof_end(); r->last_frame_ms = (float)g_plast;
 #ifdef MR_DEBUG
     gl_check("render_frame");
 #endif
 }
 
 void render_shutdown(Renderer *r) {
+    prof_report();
     unsigned progs[] = { r->p_trans, r->p_multi, r->p_skyview, r->p_aerial, r->p_noise, r->p_weather,
                          r->p_cshadow, r->p_probe, r->p_sky, r->p_clouds, r->p_composite, r->p_lum,
                          r->p_adapt, r->p_bright, r->p_blur, r->p_blit, r->p_final, r->p_terrain,

@@ -18,6 +18,22 @@ uniform vec2  uShearDir;          // where the anvils are blown
 
 const float CLOUD_EXT = 0.045;    // extinction per metre at density 1
 
+// How far the sample moves to the next pixel across and up, metres. The mip
+// level comes from these, not from the hardware: rays that leap do not keep
+// step with their neighbours.
+vec3 gDx = vec3(0.0), gDy = vec3(0.0);
+float gLod = -1.0;            // below 0: the hardware decides
+vec4 noise_base(vec3 q, vec3 per_m) {
+    if (gLod < 0.0) return texture(uNoiseBase, q);
+    vec3 a = gDx * per_m * 128.0, b = gDy * per_m * 128.0;
+    return textureLod(uNoiseBase, q, gLod + 0.5 * log2(max(max(dot(a, a), dot(b, b)), 1e-8)));
+}
+vec3 noise_detail(vec3 q, vec3 per_m) {
+    if (gLod < 0.0) return texture(uNoiseDetail, q).rgb;
+    vec3 a = gDx * per_m * 32.0, b = gDy * per_m * 32.0;
+    return textureLod(uNoiseDetail, q, gLod + 0.5 * log2(max(max(dot(a, a), dot(b, b)), 1e-8))).rgb;
+}
+
 float altitude_of(vec3 prel) {
     vec3 c = prel + vec3(0.0, EARTH_R + uCamWorld.y, 0.0);
     return length(c) - EARTH_R;
@@ -38,6 +54,9 @@ vec4 weather_at(vec2 air) {
 // every texel boundary shears the cloud field into facets a few hundred
 // metres across - the stair-stepping on a tower's flank.
 float cn2(vec2 p) {
+#ifdef X_CN
+    return textureLod(uWeatherMap, p * 0.01, 0.0).r;
+#endif
     vec2 i = floor(p), f = p - i;
     vec2 u = f * f * f * (f * (f * 6.0 - 15.0) + 10.0);
     float a = hash2i(ivec2(i)), b = hash2i(ivec2(i) + ivec2(1, 0));
@@ -109,7 +128,7 @@ float layer_density(vec3 air3, float alt, vec4 l0, vec4 l1, float cover_map,
     // The vertical is sampled finer than the horizontal: a shallow layer
     // spans only a fraction of a noise cell, so its top comes out as a smooth
     // height field - gravel seen from above - instead of billowing.
-    vec4 n = texture(uNoiseBase, vec3(air3.x, air3.y * 1.7, air3.z) / scale);
+    vec4 n = noise_base(vec3(air3.x, air3.y * 1.7, air3.z) / scale, vec3(1.0, 1.7, 1.0) / scale);
     float lowfreq = n.g * 0.625 + n.b * 0.25 + n.a * 0.125;
     float shape = saturate(remap(n.r, lowfreq - 1.0, 1.0, 0.0, 1.0));
     // the tops heave: each cell reaches its own height
@@ -126,7 +145,7 @@ float layer_density(vec3 air3, float alt, vec4 l0, vec4 l1, float cover_map,
         vec3 dp = air3 / (scale * 0.11) + vec3(0.0, uTime * 0.004, 0.0);
         vec2 dq = air3.xz / (scale * 0.55);
         dp.xz += (vec2(cn2(dq), cn2(dq + 9.3)) - 0.5) * 1.1;
-        vec3 dn = texture(uNoiseDetail, dp).rgb;
+        vec3 dn = noise_detail(dp, vec3(1.0 / (scale * 0.11)));
         float dfbm = dn.r * 0.625 + dn.g * 0.25 + dn.b * 0.125;
         // wispy underneath, cauliflower on top
         float mod_ = mix(dfbm, 1.0 - dfbm, saturate(h * 6.0));

@@ -18,6 +18,8 @@ uniform sampler2D uProbe;
 uniform vec2  uFullRes;         // size of the distance texture
 uniform float uFrame;
 uniform int   uSteps;
+uniform float uSkip;
+uniform sampler2D uOcc;
 uniform float uMaxDist;
 uniform float uHMin, uHMax;     // the slab everything lives in
 uniform vec3  uLightDir;
@@ -63,6 +65,9 @@ vec2 slab(vec3 rd) {
 }
 
 float light_march(vec3 p, vec3 L) {
+#ifdef X_LM
+    return 1.0;
+#endif
     float od = 0.0, t = 0.0, dt = 40.0, hf;
     for (int i = 0; i < 6; ++i) {
         od += cloud_density(p + L * (t + dt * 0.5), 0.0, hf) * dt;
@@ -122,7 +127,15 @@ void main() {
     vec3 S = vec3(0.0);
     float T = 1.0;
     float tw = 0.0, ww = 0.0;
+    vec4 xs = vec4(0.0);
 
+    // The neighbours' rays, in a form good for any step.
+    const float C = 400.0;
+    float k = pow((max(t1, t0 + 1.0) + C) / (t0 + C), 1.0 / float(uSteps)) - 1.0;
+    float jitter = ign(gl_FragCoord.xy, uFrame);
+    float lk = log(1.0 + k), ls0 = log((t0 + (t0 + C) * k * jitter + C) * (1.0 + k * 0.5));
+    vec4 nx = vec4(dFdx(rd), dFdx(ls0)), ny = vec4(dFdy(rd), dFdy(ls0));
+    vec2 nk = vec2(dFdx(lk), dFdy(lk));
     if (t1 > t0) {
         // Ambient inside a cloud is not the blue of the sky: most of the
         // light arriving from all round has been scattered many times by
@@ -136,15 +149,65 @@ void main() {
         // little back-scatter
         float ph0 = mix(hg(cos_t, 0.82), hg(cos_t, -0.25), 0.25);
 
-        const float C = 400.0;
-        float k = pow((t1 + C) / (t0 + C), 1.0 / float(uSteps)) - 1.0;
-        float jitter = ign(gl_FragCoord.xy, uFrame);
         float t = t0 + (t0 + C) * k * jitter;
-        for (int i = 0; i < 256; ++i) {
+        int lvl = 5, i = 0;
+        vec2 gdir = rd.xz * (512.0 / uWMSize), g0 = (uCamWorld.xz - uAirOffset - uWMCenter) * (512.0 / uWMSize) + 256.0;
+        vec2 inv = 1.0 / mix(gdir, vec2(1e-9), lessThan(abs(gdir), vec2(1e-9)));
+        for (int guard = 0; guard < 400; ++guard) {
             if (i >= uSteps || t >= t1 || T < 0.01) break;
             float dt = (t + C) * k;
+            if (uSkip > 0.5) {
+                float s = t + dt * 0.5;
+                vec2 g = g0 + gdir * s;
+                if (any(lessThan(g, vec2(0.0))) || any(greaterThanEqual(g, vec2(512.0)))) break;
+                float as = altitude_of(rd * s);
+                bool leapt = false;
+#ifdef X_L0
+                lvl = 0;
+#endif
+                for (int m = lvl; m >= 0; --m) {
+                    float cs = float(1 << m);
+                    vec2 cell = floor(g / cs);
+                    vec2 ex = ((cell + step(0.0, gdir)) * cs - g0) * inv;
+                    float te = max(min(min(ex.x, ex.y), t1 + dt), s);
+                    float ae = altitude_of(rd * te), dl = te - s;
+                    float lo = min(as, ae) - 12.0 - dl * dl / (8.0 * EARTH_R), hi = max(as, ae) + 12.0;
+                    vec4 oc = texelFetch(uOcc, ivec2(cell), m);
+                    if ((hi >= -oc.x && lo <= oc.y) || (hi >= -oc.z && lo <= oc.w)) continue;
+#ifdef X_NOLEAP
+                    lvl = min(m + 1, 6); break;
+#endif
+                    float n = max(ceil(log((te + C) / (s + C)) / lk - 0.001), 1.0);
+#ifdef X_ONE
+                    n = 1.0;
+#endif
+                    i += int(n);
+#ifdef X_EXACT
+                    for (int j = 0; j < int(n); ++j) t += (t + C) * k;
+#else
+                    t = (t + C) * exp(n * lk) - C;
+#endif
+#ifdef X_MISS
+                    { float t9 = t, hq; for (int j = 0; j < int(n); ++j) { t9 = (t9 + C) / (1.0 + k) - C; if (cloud_density(rd * (t9 + (t9 + C) * k * 0.5), 0.0, hq) > 0.0) { xs.x += 1.0; float s9 = t9 + (t9 + C) * k * 0.5, a9 = altitude_of(rd * s9); vec2 g9 = g0 + gdir * s9; vec4 o9 = texelFetch(uOcc, ivec2(floor(g9)), 0); if ((a9 >= -o9.x && a9 <= o9.y) || (a9 >= -o9.z && a9 <= o9.w)) xs.y += 1.0; if (o9.y < -1e4) xs.w += 1.0; } } xs.z += n; }
+#endif
+                    lvl = min(m + 1, 6);
+                    leapt = true;
+                    break;
+                }
+#ifdef X_CHECK
+                leapt = false;
+#endif
+                if (leapt) { continue; }
+                lvl = 1;
+            }
             vec3 p = rd * (t + dt * 0.5);
             float hf;
+#ifndef X_HWLOD
+            { float sc = t + dt * 0.5 + C;
+              gLod = 0.0;
+              gDx = (rd + nx.xyz) * (sc * exp(nx.w + float(i) * nk.x) - C) - p;
+              gDy = (rd + ny.xyz) * (sc * exp(ny.w + float(i) * nk.y) - C) - p; }
+#endif
             // the fine detail fades out with distance rather than stopping
             // at a line, which would ring the camera in a change of tone
             float d = cloud_density(p, smoothstep(70000.0, 10000.0, t), hf);
@@ -153,6 +216,12 @@ void main() {
             // stepped line across the sky
             d *= smoothstep(uMaxDist, uMaxDist * 0.4, t);
             float rd_ = rain_density(p);
+#ifdef X_STAT
+            { vec2 a2 = uCamWorld.xz + p.xz - uAirOffset; vec2 uv2 = (a2 - uWMCenter) / uWMSize + 0.5; vec4 w2 = weather_at(a2); float al = altitude_of(p);
+              float lt = uLow0.x + (uLow0.y - uLow0.x) * (uLow0.w < 0.3 ? mix(0.55, 1.05, w2.g) : mix(0.35, 1.0, w2.g)); float lm = uMid0.x + (uMid0.y - uMid0.x) * (uMid0.w < 0.3 ? 0.95 : 0.87);
+              bool e1 = w2.r >= 0.01 && al >= uLow0.x && al <= lt, e2 = uMid0.z > 0.0 && w2.b >= 0.01 && al >= uMid0.x && al <= lm;
+              xs += vec4(1.0, (e1 || e2) ? 1.0 : 0.0, d > 0.0 ? 1.0 : 0.0, max(abs(uv2.x - 0.5), abs(uv2.y - 0.5)) > 0.5 ? 1.0 : 0.0); }
+#endif
             if (d > 0.0 || rd_ > 0.0) {
                 float sigma = d * CLOUD_EXT + rd_;
                 vec3 sunL = light_at(p);
@@ -199,6 +268,7 @@ void main() {
                 T *= st;
             }
             t += dt;
+            ++i;
         }
     }
     // aerial perspective between the camera and the cloud
@@ -218,4 +288,7 @@ void main() {
     frag = vec4(S, T);
     // where the cloud is along the ray, for the temporal pass to reproject by
     fragDepth = vec4(ww > 0.0 ? tw / ww : min(scene_t, 1e6), 0.0, 0.0, 1.0);
+#if defined(X_STAT) || defined(X_MISS)
+    frag = xs;
+#endif
 }

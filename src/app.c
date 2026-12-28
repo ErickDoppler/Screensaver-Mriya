@@ -1403,6 +1403,8 @@ int app_run(const AppConfig *cfg) {
         Uint64 now = SDL_GetTicksNS();
         float dt = (float)(now - last) / 1e9f;
         last = now;
+        { static double ws, we; static int wn; static float wmax; double raw = dt; ws += raw; we += raw; wn++; if (raw > wmax) wmax = (float)raw;
+          if (ws >= 4.0) { plat_log("REAL t=%5.1f  %.2f fps  mean %.0f ms  worst %.0f ms  gpu %.0f ms  q=%d  %dx%d clouds %dx%d", we, wn / ws, 1000.0 * ws / wn, 1000.f * wmax, a.r.last_frame_ms, a.quality, a.r.w, a.r.h, a.r.cw, a.r.ch); ws = 0; wn = 0; wmax = 0; } }
         if (dt > 0.1f) dt = 0.1f;
         if (cfg->dump_path) dt = 1.f / 60.f;      /* reproducible */
         a.elapsed += dt;
