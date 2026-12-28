@@ -102,6 +102,11 @@ vec2 gy_bulge(vec3 air3, float big) {
     vec3 z = kAslant * q * 2.3 + 9.1;
     return clamp((vec2(dice(q), dice(q + 23.7)) - 0.5) * 1.45 + (vec2(dice(z), dice(z + 31.1)) - 0.5) * 0.7, -1.0, 1.0);
 }
+// From the edge in, thin at first: a cloud has no skin. `body` is how deep in it is.
+#ifndef X_SOFT
+#define X_SOFT 1.45
+#endif
+float gy_thick(float body) { float s = saturate(body * X_SOFT); return s * s * (1.9 - 0.9 * s); }
 float gy_amp(float type) { return mix(0.95, 1.9, smoothstep(0.10, 0.60, type)); }
 uniform sampler3D uVolN, uVolF;     // how deep in a head of cloud, near and fine, far and coarse
 uniform vec4 uVolC, uVolH;          // their middles; foot, height, metres of a fold
@@ -114,7 +119,7 @@ float vol_density(vec3 air3, float alt, float detail) {
     if (e > 0.0) body = mix(body, textureLod(uVolF, vec3(b + 0.5, y), 0.0).r, e);
     if (body < -0.72) return 0.0;
     body += (billow(air3 / uVolH.z + vec3(0.0, -uTime * 0.004, 0.0), mix(3.0, 5.0, detail)) - 0.62) * 2.0;
-    return saturate(body * 5.0) * smoothstep(0.0, 0.03, y);
+    return gy_thick(body) * smoothstep(0.0, 0.06, y);
 }
 float layer_density(vec3 air3, float alt, vec4 l0, vec4 l1, float top, float unused_, float detail) {
     if (l1.w > 0.5) return vol_density(air3, alt, detail) * l1.x * clamp(330.0 / uVolH.z, 0.14, 0.9);
@@ -126,7 +131,7 @@ float layer_density(vec3 air3, float alt, vec4 l0, vec4 l1, float top, float unu
     q.xz += uShearDir * u * u * big * 0.8;                       // it leans with the wind
     q = q / (big * 1.15) + vec3(0.0, -uTime * 0.003, 0.0);      // and boils upward
     body += (billow(q, mix(3.0, 5.5, detail)) - 0.60) * amp;
-    float d = saturate(body * mix(3.5, 6.0, l0.w)) * smoothstep(0.0, 0.05, u) * smoothstep(0.03, 0.14, top);
+    float d = gy_thick(body) * smoothstep(0.0, 0.08, u) * smoothstep(0.03, 0.20, top);
     return d * l1.x * clamp(320.0 / big, 0.18, 1.6);
 }
 #else
