@@ -1301,7 +1301,21 @@ void render_frame(Renderer *r, const Frame *f) {
         glUniform3fv(loc(p, "uPointCol"), 4, pc);
         vec3 glow = v3_scale(v3(1.f, 0.62f, 0.3f), w->city_lights * L.night * L.pre * 0.00006f);
         u3v(p, "uCityGlow", glow);
+        static int half = -1; if (half < 0) half = strstr(GetCommandLineA(), "--x-half") != NULL;
+        if (half) {
+            static unsigned lc, ld, lf; static int lw, lh; int hw = (r->cw + 1) / 2, hh = (r->ch + 1) / 2;
+            if (lw != hw || lh != hh) { glActiveTexture(GL_TEXTURE11); del_tex(&lc); del_tex(&ld); del_fbo(&lf); lw = hw; lh = hh;
+                lc = make_tex2d(hw, hh, GL_RGBA16F, GL_RGBA, GL_FLOAT, GL_LINEAR, GL_CLAMP_TO_EDGE);
+                ld = make_tex2d(hw, hh, GL_R32F, GL_RED, GL_FLOAT, GL_LINEAR, GL_CLAMP_TO_EDGE); lf = make_fbo(lc, ld); }
+            glBindFramebuffer(GL_FRAMEBUFFER, lf); glViewport(0, 0, hw, hh); u1f(p, "uPass", 1.f);
+            tex(p, "uLowC", 11, GL_TEXTURE_2D, 0); tex(p, "uLowD", 12, GL_TEXTURE_2D, 0);
+            draw_fullscreen();
+            prof_mark("cloud edges");
+            glBindFramebuffer(GL_FRAMEBUFFER, r->f_clouds); glViewport(0, 0, r->cw, r->ch); u1f(p, "uPass", 2.f);
+            tex(p, "uLowC", 11, GL_TEXTURE_2D, lc); tex(p, "uLowD", 12, GL_TEXTURE_2D, ld);
+        } else { u1f(p, "uPass", 0.f); tex(p, "uLowC", 11, GL_TEXTURE_2D, 0); tex(p, "uLowD", 12, GL_TEXTURE_2D, 0); }
         draw_fullscreen();
+
     }
 
     prof_mark("cloud taa");

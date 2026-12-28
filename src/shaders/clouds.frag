@@ -19,6 +19,17 @@ uniform vec2  uFullRes;         // size of the distance texture
 uniform float uFrame;
 uniform int   uSteps;
 uniform float uSkip;
+#ifdef X_LOOSE
+#define X_DT 0.10
+#define X_DC 0.20
+#define X_DD 1.7
+#else
+#define X_DT 0.06
+#define X_DC 0.10
+#define X_DD 1.35
+#endif
+uniform float uPass;            // 0 every pixel; 1 one ray for four; 2 those blended, edges marched
+uniform sampler2D uLowC, uLowD;
 uniform sampler2D uOcc;
 uniform float uMaxDist;
 uniform float uHMin, uHMax;     // the slab everything lives in
@@ -108,7 +119,7 @@ void main() {
     // nearest surface under this low-res pixel (conservative: the closest of
     // the full-res pixels it covers)
     vec2 fp = vUV * uFullRes;
-    ivec2 ip = ivec2(fp);
+    ivec2 ip = ivec2(uPass == 1.0 ? fp - 0.5 : fp);
     // March to the farthest surface in this texel's footprint, and past the
     // aircraft altogether: the composite decides per pixel whether a cloud
     // is in front of what it shows (see composite.frag).
@@ -136,6 +147,40 @@ void main() {
     float lk = log(1.0 + k), ls0 = log((t0 + (t0 + C) * k * jitter + C) * (1.0 + k * 0.5));
     vec4 nx = vec4(dFdx(rd), dFdx(ls0)), ny = vec4(dFdy(rd), dFdy(ls0));
     vec2 nk = vec2(dFdx(lk), dFdy(lk));
+    // one ray for four still wants the noise as sharp as a pixel's own ray
+    if (uPass == 1.0) { nx.xyz *= 0.5; ny.xyz *= 0.5; }
+    float marched = 1.0;
+    if (uPass == 2.0) {
+        ivec2 lm = textureSize(uLowC, 0) - 1, lc = ivec2(gl_FragCoord.xy) / 2;
+        vec4 lo = vec4(1e9), hi = vec4(-1e9);
+        float dlo = 1e9, dhi = 0.0, slo = 1e9, shi = 0.0;
+        for (int y = -1; y <= 1; ++y) for (int x = -1; x <= 1; ++x) {
+            ivec2 q = clamp(lc + ivec2(x, y), ivec2(0), lm);
+            vec4 c = texelFetch(uLowC, q, 0);
+            float d = texelFetch(uLowD, q, 0).r;
+            float sd = texelFetch(uDistTex, min(q * 2 + 1, mx), 0).r;
+            lo = min(lo, c); hi = max(hi, c); dlo = min(dlo, d); dhi = max(dhi, d); slo = min(slo, sd); shi = max(shi, sd);
+        }
+        float lum = max(max(hi.r, hi.g), hi.b);
+        vec3 rg = hi.rgb - lo.rgb;
+        bool solid = hi.a < 0.02, empty = lo.a > 0.985;
+        // smooth: as thick all round, as bright all round, one cloud at one
+        // distance, and nothing standing in it that cuts it short
+        bool smooth_ = hi.a - lo.a < X_DT && max(max(rg.r, rg.g), rg.b) < X_DC * lum + 0.003
+                    && (empty || dhi < dlo * X_DD) && (solid || empty || shi < slo * 1.25);
+        if (smooth_) {
+            vec2 lp = gl_FragCoord.xy * 0.5;
+            frag = textureLod(uLowC, lp / vec2(lm + 1), 0.0);
+            fragDepth = vec4(empty ? min(scene_t, 1e6) : textureLod(uLowD, lp / vec2(lm + 1), 0.0).r, 0.0, 0.0, 1.0);
+#ifdef X_SHOW
+            frag = vec4(0.0, 0.3 * (1.0 - frag.a), 0.0, frag.a);
+#endif
+#ifdef X_STAT
+            frag = vec4(0.0);
+#endif
+            return;
+        }
+    }
     if (t1 > t0) {
         // Ambient inside a cloud is not the blue of the sky: most of the
         // light arriving from all round has been scattered many times by
@@ -288,7 +333,10 @@ void main() {
     frag = vec4(S, T);
     // where the cloud is along the ray, for the temporal pass to reproject by
     fragDepth = vec4(ww > 0.0 ? tw / ww : min(scene_t, 1e6), 0.0, 0.0, 1.0);
+#ifdef X_SHOW
+    if (uPass == 2.0) frag.rgb = mix(frag.rgb, vec3(0.5, 0.0, 0.0), 0.7);
+#endif
 #if defined(X_STAT) || defined(X_MISS)
-    frag = xs;
+    frag = vec4(1.0, xs.yzw);
 #endif
 }
