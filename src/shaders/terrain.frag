@@ -428,10 +428,13 @@ vec3 ground(float dist, vec2 suv, float wide) {
 // pixel in four, and past it not at all. What stands out of it stays sharp.
 uniform vec4 uMist;                 // on, its top, the pass: 1 the coarse far ground, 2 the picture
 uniform sampler2D uCoarse;
-const float kCoarse = 30000.0, kSlab = 100000.0;
+// Looked down on from higher up there is less of it to look through.
+float thin() { return smoothstep(4500.0, 10500.0, uCamWorld.y); }
+#define kCoarse mix(30000.0, 36000.0, thin())
+#define kSlab mix(100000.0, 170000.0, thin())
 float mist_over(float dist) {
-    float a = max(dist - 18000.0, 0.0) / 30000.0;
-    return max(1.0 - exp(-pow(a, 1.4)), smoothstep(70000.0, kSlab, dist));
+    float a = max(dist - 18000.0, 0.0) / mix(30000.0, 62000.0, thin());
+    return max(1.0 - exp(-pow(a, 1.4)), smoothstep(kSlab * 0.7, kSlab, dist));
 }
 vec3 mist_colour(vec3 d) {
     float dip = -sqrt(2.0 * max(uCamWorld.y, 1.0) / EARTH_R);
