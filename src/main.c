@@ -142,6 +142,7 @@ int main(int argc, char **argv) {
             continue;
         }
         if (!strcmp(opt, "profile")) { g_render_profile = 1; continue; }
+        if (!strcmp(opt, "fresh-clouds")) { g_render_fresh = 1; continue; }
         if ((!strcmp(opt, "weather") || !strcmp(opt, "scene")) && i + 1 < argc) {
             int wx = weather_by_name(argv[++i]);
             if (wx < 0) plat_log("unknown weather: %s", argv[i]);

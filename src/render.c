@@ -33,6 +33,7 @@ extern const char shader_common_glsl[], shader_atmosphere_glsl[], shader_terrain
 #define NOISE_BASE 128
 #define NOISE_DETAIL 32
 static int g_vol_on;            /* the low layer stands in heads of cloud, kept in 3D tables */
+static CloudLayer g_low;         /* the low layer as it is drawn */
 #define WEATHER_N 1024
 #define WEATHER_SIZE 180000.f      /* metres across */
 #define CSHADOW_N 512
@@ -676,8 +677,8 @@ static void set_clouds(unsigned p, const Frame *f) {
     float cx = (float)(floor(ax / texel) * texel), cz = (float)(floor(az / texel) * texel);
     u2f(p, "uWMCenter", cx, cz);
     u1f(p, "uWMSize", WEATHER_SIZE);
-    u4f(p, "uLow0", w->low.base, w->low.top, w->low.cover, w->low.type);
-    u4f(p, "uLow1", w->low.density, w->low.scale_km, w->low.erosion, g_vol_on ? 1.f : 0.f);
+    u4f(p, "uLow0", g_low.base, g_low.top, g_low.cover, g_low.type);
+    u4f(p, "uLow1", g_low.density, g_low.scale_km, g_low.erosion, g_vol_on ? 1.f : 0.f);
     u4f(p, "uMid0", w->mid.base, w->mid.top, w->mid.cover, w->mid.type);
     u4f(p, "uMid1", w->mid.density, w->mid.scale_km, w->mid.erosion, 0.f);
     u1f(p, "uRain", fmaxf(w->rain, w->snow));
@@ -718,7 +719,10 @@ static void set_luts(unsigned p, Renderer *r, int first_unit) {
  * fine and near, one goes to the edge of the weather map. */
 #define VOL_N 512
 #define VOL_Y 40
-static unsigned g_vol[2], g_vol_f, g_vol_p, g_vol_vbo, g_vol_vao; static float g_vol_big = 1.f, g_vol_key[24], g_vol_y0, g_vol_h; static double g_vol_cx[2], g_vol_cz[2];
+static unsigned g_vol[2], g_vol_f, g_vol_p, g_vol_vbo, g_vol_vao; static float g_vol_big = 1.f, g_vol_y0, g_vol_h; static double g_vol_cx[2], g_vol_cz[2];
+static unsigned g_vol_next[2], g_vol_far, g_vol_far_next; static int g_vol_nfar, g_vol_nfar_next, g_vol_serial;   /* the ones being filled; the far heads, for the map */
+static CloudLayer g_low;            /* the low layer as it is drawn: the one the tables hold */
+static vec3 g_air_v; static float g_air_dt;     /* how the eye moves through the air, as measured */
 static const float VOL_SIZE[2] = { 46080.f, 184320.f };
 typedef struct Head { float x, z, y, r; } Head;
 static Head *g_heads; static int g_nheads, g_cheads;
@@ -737,10 +741,12 @@ static void vol_head(float x, float z, float y, float r) {
     if (g_nheads == g_cheads) { g_cheads = g_cheads ? g_cheads * 2 : 16384; g_heads = realloc(g_heads, sizeof(Head) * (size_t)g_cheads); }
     g_heads[g_nheads++] = (Head){ x, z, y, r };
 }
-/* the clouds of one lattice, L metres to each, in air-mass metres from (cx, cz) */
-static void vol_field(const CloudLayer *l, double cx, double cz, float reach, double L, float cover, float tall_, int salt, float smallest) {
+/* the clouds of one lattice, L metres to each, in air-mass metres from (cx, cz):
+ * `count` rows of it from row `from`; returns how many rows there are */
+static int vol_field(const CloudLayer *l, double cx, double cz, float reach, double L, float cover, float tall_, int salt, float smallest, int from, int count) {
     float H = l->top - l->base; int n = (int)(reach / L) + 2, ix = (int)floor(cx / L), iz = (int)floor(cz / L);
-    for (int j = iz - n; j <= iz + n; ++j) for (int i = ix - n; i <= ix + n; ++i) {
+    int last = from + count - 1 < 2 * n ? from + count - 1 : 2 * n;
+    for (int j = iz - n + from; j <= iz - n + last; ++j) for (int i = ix - n; i <= ix + n; ++i) {
         double x = (i + 0.05 + 0.90 * vol_rand(i, j, salt + 1)) * L, z = (j + 0.05 + 0.90 * vol_rand(i, j, salt + 2)) * L;
         /* they gather and thin out, and nothing of the lattice is left in where they stand */
         float c = clampf(cover + vol_waves(x, z, 52000.0, 21.f) * (0.12f + 1.6f * cover * (1.f - cover)), 0.f, 1.f);
@@ -756,55 +762,102 @@ static void vol_field(const CloudLayer *l, double cx, double cz, float reach, do
             vol_head((float)(x - cx) + cosf(turn) * d + cosf(way) * R * 0.24f - 0.42f * R * high * high, (float)(z - cz) + sinf(turn) * d + sinf(way) * R * 0.24f + 0.26f * R * high * high, h * high, big);
         }
     }
+    return 2 * n + 1;
 }
-static const char *VOL_V = "layout(location = 0) in vec4 aH; uniform vec4 uV; out vec2 vP; flat out vec4 vH;\n"   /* uV: 1/half size, slice height, reach in radii, map mode */
-"void main(){ vec2 c = vec2(gl_VertexID & 1, gl_VertexID >> 1) * 2.0 - 1.0; vP = c * uV.z; vH = aH; gl_Position = vec4((aH.xy + c * aH.w * uV.z) * uV.x, 0.0, 1.0); }\n";
+static const char *VOL_V = "layout(location = 0) in vec4 aH; uniform vec4 uV; uniform vec2 uO; out vec2 vP; flat out vec4 vH;\n"   /* uV: 1/half size, slice height, reach in radii, map mode */
+"void main(){ vec2 c = vec2(gl_VertexID & 1, gl_VertexID >> 1) * 2.0 - 1.0; vP = c * uV.z; vH = aH; gl_Position = vec4((aH.xy + uO + c * aH.w * uV.z) * uV.x, 0.0, 1.0); }\n";
 static const char *VOL_F = "in vec2 vP; flat in vec4 vH; uniform vec4 uV; uniform vec2 uW; out vec4 o;\n"
 "void main(){ if (uV.w > 0.5) { float d = dot(vP, vP); if (d > uV.z * uV.z) discard; o = vec4((vH.z + vH.w * 1.15 * 1.72) * uW.x, 0.0, 0.0, uW.y * smoothstep(1.15, 0.6, sqrt(d)) * smoothstep(0.12, 0.35, vH.z * uW.x)); return; }\n"
 " float y = (uV.y - vH.z) / (vH.w * 1.15); o = vec4(1.0 - sqrt(dot(vP, vP) + y * y)); }\n";
+static unsigned vol_table(void) {
+    unsigned t; glActiveTexture(GL_TEXTURE9); glGenTextures(1, &t); glBindTexture(GL_TEXTURE_3D, t);
+    glTexImage3D(GL_TEXTURE_3D, 0, GL_R16F, VOL_N, VOL_N, VOL_Y, 0, GL_RED, GL_FLOAT, NULL);
+    glTexParameteri(GL_TEXTURE_3D, GL_TEXTURE_MIN_FILTER, GL_LINEAR); glTexParameteri(GL_TEXTURE_3D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+    glTexParameteri(GL_TEXTURE_3D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE); glTexParameteri(GL_TEXTURE_3D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE); glTexParameteri(GL_TEXTURE_3D, GL_TEXTURE_WRAP_R, GL_CLAMP_TO_EDGE);
+    return t;
+}
+static int same_clouds(const CloudLayer *a, const CloudLayer *b) {        /* the same ones, though there may be more or fewer */
+    return fabsf(a->scale_km - b->scale_km) < 0.01f && fabsf(a->base - b->base) < 60.f && fabsf(a->top - b->top) < 120.f;
+}
+/* The tables are filled a little in every frame, beside the ones in use, and
+ * change places with them when they are done: all at once they would stop the
+ * picture for a fifth of a second each time the aircraft had flown six
+ * kilometres, and in every frame while the weather changes. */
+typedef struct VolJob { int on, level, far, row, slice; CloudLayer l; double cx[2], cz[2]; } VolJob;
+static VolJob g_job;
+#define VOL_ROWS 40                 /* a level's rows are thrown in so many goes, */
+#define VOL_SLICES 2                /* and its table filled so many slices at a go */
+static void vol_step(Renderer *r) {
+    VolJob *j = &g_job; int i = j->level; const CloudLayer *l = &j->l; float H = l->top - l->base, L = l->scale_km * 1600.f, half = VOL_SIZE[i] * 0.5f, tex_ = VOL_SIZE[i] / VOL_N;
+    if (j->row < VOL_ROWS) {
+        if (!j->row) g_nheads = 0;
+        /* the far heads go on the weather map as well, whose texels are finer, and which drifts from their middle */
+        float reach = i ? half + 6000.f : half, least = (i ? WEATHER_SIZE / WEATHER_N : tex_) * 0.55f;
+        int na = vol_field(l, j->cx[i], j->cz[i], reach, L, l->cover, 1.f, 100, least, 0, 0), nb = vol_field(l, j->cx[i] + 0.37 * L, j->cz[i], reach, L * 0.43, l->cover * 0.55f, 0.55f, 200, least, 0, 0);
+        int a0 = na * j->row / VOL_ROWS, a1 = na * (j->row + 1) / VOL_ROWS, b0 = nb * j->row / VOL_ROWS, b1 = nb * (j->row + 1) / VOL_ROWS;
+        vol_field(l, j->cx[i], j->cz[i], reach, L, l->cover, 1.f, 100, least, a0, a1 - a0);
+        int first = g_nheads; vol_field(l, j->cx[i] + 0.37 * L, j->cz[i], reach, L * 0.43, l->cover * 0.55f, 0.55f, 200, least, b0, b1 - b0);
+        for (int k = first; k < g_nheads; ++k) g_heads[k].x += 0.37f * L;
+        if (++j->row == VOL_ROWS && i) { glBindBuffer(GL_ARRAY_BUFFER, g_vol_far_next); glBufferData(GL_ARRAY_BUFFER, (GLsizeiptr)(sizeof(Head) * (size_t)(g_nheads ? g_nheads : 1)), g_nheads ? g_heads : NULL, GL_STATIC_DRAW); g_vol_nfar_next = g_nheads; }
+        return;
+    }
+    static Head *inst; static int cinst; if (cinst < g_nheads) { cinst = g_nheads; inst = realloc(inst, sizeof(Head) * (size_t)cinst); }
+    glBindFramebuffer(GL_FRAMEBUFFER, g_vol_f); glViewport(0, 0, VOL_N, VOL_N); glUseProgram(g_vol_p); glBindVertexArray(g_vol_vao); glBindBuffer(GL_ARRAY_BUFFER, g_vol_vbo); u2f(g_vol_p, "uO", 0.f, 0.f);
+    glEnable(GL_BLEND); glBlendEquation(GL_MAX); glDisable(GL_DEPTH_TEST); glEnableVertexAttribArray(0); glVertexAttribDivisor(0, 1); glVertexAttribPointer(0, 4, GL_FLOAT, GL_FALSE, 16, (void *)0);
+    for (int y = j->slice; y < j->slice + VOL_SLICES && y < VOL_Y; ++y) {
+        float yy = (y + 0.5f) / VOL_Y * H * 1.65f; int n = 0;
+        for (int k = 0; k < g_nheads; ++k) if (g_heads[k].r >= tex_ * 0.55f && fabsf(yy - g_heads[k].y) < g_heads[k].r * 1.15f * 1.8f) inst[n++] = g_heads[k];
+        glFramebufferTextureLayer(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, g_vol_next[i], 0, y); glClearColor(-1.f, -1.f, -1.f, -1.f); glClear(GL_COLOR_BUFFER_BIT);
+        if (!n) continue;
+        glBufferData(GL_ARRAY_BUFFER, (GLsizeiptr)(sizeof(Head) * (size_t)n), inst, GL_STREAM_DRAW); u4f(g_vol_p, "uV", 1.f / half, yy, 1.8f, 0.f); glDrawArraysInstanced(GL_TRIANGLE_STRIP, 0, 4, n);
+    }
+    glDisable(GL_BLEND); glBlendEquation(GL_FUNC_ADD); glBindVertexArray(r->vao);
+    j->slice += VOL_SLICES; if (j->slice < VOL_Y) return;
+    j->row = j->slice = 0; if (++j->level <= j->far) return;
+    /* done: into use, all of it together */
+    for (int k = 0; k <= j->far; ++k) { unsigned t = g_vol[k]; g_vol[k] = g_vol_next[k]; g_vol_next[k] = t; g_vol_cx[k] = j->cx[k]; g_vol_cz[k] = j->cz[k]; }
+    if (j->far) { unsigned b = g_vol_far; g_vol_far = g_vol_far_next; g_vol_far_next = b; g_vol_nfar = g_vol_nfar_next; }
+    g_vol_big = L * 0.30f * 0.50f * 1.55f; g_vol_y0 = l->base; g_vol_h = H * 1.65f; g_low = *l; ++g_vol_serial; j->on = 0;
+}
 static void vol_update(Renderer *r, const Frame *f) {
-    const Weather *w = f->wx; const CloudLayer *l = &w->low; float H = l->top - l->base, L = l->scale_km * 1600.f;
-    g_vol_on = l->cover > 0.f && l->type >= 0.45f;
+    static CloudLayer held; static int have; const CloudLayer *l = &f->wx->low; int heaped = l->cover > 0.f && l->type >= 0.45f;
     if (!g_vol_p) {
         const char *vs[] = { shader_common_glsl, VOL_V }, *fs[] = { shader_common_glsl, VOL_F }; g_vol_p = render_program(vs, 2, fs, 2, "vol");
-        glActiveTexture(GL_TEXTURE9); glGenTextures(2, g_vol);
-        for (int i = 0; i < 2; ++i) { glBindTexture(GL_TEXTURE_3D, g_vol[i]); glTexImage3D(GL_TEXTURE_3D, 0, GL_R16F, VOL_N, VOL_N, VOL_Y, 0, GL_RED, GL_FLOAT, NULL);
-            glTexParameteri(GL_TEXTURE_3D, GL_TEXTURE_MIN_FILTER, GL_LINEAR); glTexParameteri(GL_TEXTURE_3D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
-            glTexParameteri(GL_TEXTURE_3D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE); glTexParameteri(GL_TEXTURE_3D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE); glTexParameteri(GL_TEXTURE_3D, GL_TEXTURE_WRAP_R, GL_CLAMP_TO_EDGE); }
-        glGenFramebuffers(1, &g_vol_f); glGenBuffers(1, &g_vol_vbo); glGenVertexArrays(1, &g_vol_vao);
+        /* the tables are there even when nothing fills them: a sampler must not be left hanging */
+        for (int i = 0; i < 2; ++i) { g_vol[i] = vol_table(); g_vol_next[i] = vol_table(); }
+        glGenFramebuffers(1, &g_vol_f); glGenBuffers(1, &g_vol_vbo); glGenBuffers(1, &g_vol_far); glGenBuffers(1, &g_vol_far_next); glGenVertexArrays(1, &g_vol_vao);
     }
-    /* the tables are there even when nothing fills them: a sampler must not be left hanging */
-    if (!g_vol_on) return;
-    double ax = f->cam_pos.x - f->ws->wind_offset_x, az = f->cam_pos.z - f->ws->wind_offset_z; float key[24]; memset(key, 0, sizeof key); memcpy(key, l, sizeof *l);
-    int same = !memcmp(key, g_vol_key, sizeof key); memcpy(g_vol_key, key, sizeof key);
-    g_vol_big = L * 0.30f * 0.50f * 1.55f; g_vol_y0 = l->base; g_vol_h = H * 1.65f;
-    static Head *inst; static int cinst;
-    for (int i = 0; i < 2; ++i) {
-        double step = VOL_SIZE[i] / 32.0, cx = floor(ax / step + 0.5) * step, cz = floor(az / step + 0.5) * step;
-        if (same && cx == g_vol_cx[i] && cz == g_vol_cz[i]) continue;
-        g_vol_cx[i] = cx; g_vol_cz[i] = cz; g_nheads = 0; float half = VOL_SIZE[i] * 0.5f, tex_ = VOL_SIZE[i] / VOL_N;
-        vol_field(l, cx, cz, half, L, l->cover, 1.f, 100, tex_ * 0.55f); vol_field(l, cx + 0.37 * L, cz, half, L * 0.43, l->cover * 0.55f, 0.55f, 200, tex_ * 0.55f);
-        glBindFramebuffer(GL_FRAMEBUFFER, g_vol_f); glViewport(0, 0, VOL_N, VOL_N); glUseProgram(g_vol_p); glBindVertexArray(g_vol_vao); glBindBuffer(GL_ARRAY_BUFFER, g_vol_vbo);
-        glEnable(GL_BLEND); glBlendEquation(GL_MAX); glDisable(GL_DEPTH_TEST); glEnableVertexAttribArray(0); glVertexAttribDivisor(0, 1); glVertexAttribPointer(0, 4, GL_FLOAT, GL_FALSE, 16, (void *)0);
-        for (int y = 0; y < VOL_Y; ++y) {
-            float yy = (y + 0.5f) / VOL_Y * g_vol_h; int n = 0; if (cinst < g_nheads) { cinst = g_nheads; inst = realloc(inst, sizeof(Head) * (size_t)cinst); }
-            for (int k = 0; k < g_nheads; ++k) if (fabsf(yy - g_heads[k].y) < g_heads[k].r * 1.15f * 1.8f) inst[n++] = g_heads[k];
-            glFramebufferTextureLayer(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, g_vol[i], 0, y); glClearColor(-1.f, -1.f, -1.f, -1.f); glClear(GL_COLOR_BUFFER_BIT);
-            if (!n) continue;
-            glBufferData(GL_ARRAY_BUFFER, (GLsizeiptr)(sizeof(Head) * (size_t)n), inst, GL_STREAM_DRAW); u4f(g_vol_p, "uV", 1.f / half, yy, 1.8f, 0.f); glDrawArraysInstanced(GL_TRIANGLE_STRIP, 0, 4, n);
+    if (!heaped) { g_vol_on = 0; g_low = *l; g_job.on = 0; have = 0; return; }
+    double at[2] = { f->cam_pos.x - f->ws->wind_offset_x, f->cam_pos.z - f->ws->wind_offset_z }, c[2][2];
+    for (int i = 0; i < 2; ++i) for (int a = 0; a < 2; ++a) { double step = VOL_SIZE[i] / 32.0; c[i][a] = floor(at[a] / step + 0.5) * step; }
+    int far_off = have && (fabs(at[0] - g_vol_cx[0]) > 18000.0 || fabs(at[1] - g_vol_cz[0]) > 18000.0);
+    int other = have && !same_clouds(l, &held), first = !have && r->frame_index <= 1;
+    if (far_off || other) have = 0;
+    if (g_job.on && (!same_clouds(l, &g_job.l) || fabs(at[0] - g_job.cx[0]) > 18000.0 || fabs(at[1] - g_job.cz[0]) > 18000.0)) g_job.on = 0;
+    if (!g_job.on) {
+        int all = !have || memcmp(l, &held, sizeof held) || c[1][0] != g_vol_cx[1] || c[1][1] != g_vol_cz[1];
+        if (all || c[0][0] != g_vol_cx[0] || c[0][1] != g_vol_cz[0]) {
+            memset(&g_job, 0, sizeof g_job); g_job.on = 1; g_job.far = all; g_job.l = all ? *l : held;
+            for (int i = 0; i < 2; ++i) { g_job.cx[i] = c[i][0]; g_job.cz[i] = c[i][1]; }
         }
-        if (i == 1) plat_log("clouds: %d heads out to %.0f km", g_nheads, half / 1000.f);
-        glDisable(GL_BLEND); glBlendEquation(GL_FUNC_ADD); glBindVertexArray(r->vao);
     }
+    if (g_job.on) {
+        /* done well before the next one is wanted */
+        float v = v3_len(g_air_v), within = fminf(1.2f, 2200.f / fmaxf(v, 1.f)); int steps = 2 * (VOL_ROWS + VOL_Y / VOL_SLICES), n = (int)ceilf(steps * fminf(g_air_dt, 0.1f) / within);
+        if (first || far_off) n = steps; else if (n > 12) n = 12;
+        while (n-- > 0 && g_job.on) vol_step(r);
+        if (!g_job.on) { held = g_job.l; have = 1; }
+    }
+    g_vol_on = have;
+    if (have) { g_low = held; g_low.density = l->density; g_low.erosion = l->erosion; }
+    else { g_low = *l; g_low.cover = 0.f; }                    /* not thrown yet: a moment without them */
 }
 /* and onto the weather map, how high they reach over each spot */
 static void vol_splat(Renderer *r, const Frame *f, float mx, float mz) {
-    if (!g_vol_on) return;
-    const CloudLayer *l = &f->wx->low; float L = l->scale_km * 1600.f, tex_ = WEATHER_SIZE / WEATHER_N; g_nheads = 0;
-    vol_field(l, mx, mz, WEATHER_SIZE * 0.5f, L, l->cover, 1.f, 100, tex_ * 0.55f); vol_field(l, (double)mx + 0.37 * L, mz, WEATHER_SIZE * 0.5f, L * 0.43, l->cover * 0.55f, 0.55f, 200, tex_ * 0.55f);
-    glUseProgram(g_vol_p); glBindVertexArray(g_vol_vao); glBindBuffer(GL_ARRAY_BUFFER, g_vol_vbo); glEnable(GL_BLEND); glBlendEquation(GL_MAX);
-    glBufferData(GL_ARRAY_BUFFER, (GLsizeiptr)(sizeof(Head) * (size_t)g_nheads), g_heads, GL_STREAM_DRAW); glEnableVertexAttribArray(0); glVertexAttribDivisor(0, 1); glVertexAttribPointer(0, 4, GL_FLOAT, GL_FALSE, 16, (void *)0);
-    u4f(g_vol_p, "uV", 2.f / WEATHER_SIZE, 0.f, 1.8f, 1.f); u2f(g_vol_p, "uW", 1.f / (l->top - l->base), fmaxf(f->wx->rain, f->wx->snow)); glDrawArraysInstanced(GL_TRIANGLE_STRIP, 0, 4, g_nheads);
+    if (!g_vol_on || !g_vol_nfar) return;
+    glUseProgram(g_vol_p); glBindVertexArray(g_vol_vao); glBindBuffer(GL_ARRAY_BUFFER, g_vol_far); glEnable(GL_BLEND); glBlendEquation(GL_MAX);
+    glEnableVertexAttribArray(0); glVertexAttribDivisor(0, 1); glVertexAttribPointer(0, 4, GL_FLOAT, GL_FALSE, 16, (void *)0); u2f(g_vol_p, "uO", (float)(g_vol_cx[1] - mx), (float)(g_vol_cz[1] - mz));
+    u4f(g_vol_p, "uV", 2.f / WEATHER_SIZE, 0.f, 1.8f, 1.f); u2f(g_vol_p, "uW", 1.f / (g_low.top - g_low.base), fmaxf(f->wx->rain, f->wx->snow)); glDrawArraysInstanced(GL_TRIANGLE_STRIP, 0, 4, g_vol_nfar);
     glDisable(GL_BLEND); glBlendEquation(GL_FUNC_ADD); glBindVertexArray(r->vao);
 }
 static unsigned soft_dice(void) {
@@ -993,7 +1046,7 @@ static void occ_update(Renderer *r, const Frame *f) {
     }
     float texel = WEATHER_SIZE / WEATHER_N, key[32]; memset(key, 0, sizeof key);
     key[0] = (float)floor((f->cam_pos.x - ws->wind_offset_x) / texel); key[1] = (float)floor((f->cam_pos.z - ws->wind_offset_z) / texel);
-    memcpy(key + 2, &w->low, sizeof w->low); memcpy(key + 2 + sizeof w->low / 4, &w->mid, sizeof w->mid); key[30] = w->rain; key[31] = w->snow;
+    memcpy(key + 2, &g_low, sizeof g_low); memcpy(key + 2 + sizeof g_low / 4, &w->mid, sizeof w->mid); key[29] = (float)(g_vol_on ? g_vol_serial & 0xffff : -1); key[30] = w->rain; key[31] = w->snow;
     if (!memcmp(key, g_occ_key, sizeof key)) return;
     memcpy(g_occ_key, key, sizeof key); g_occ_builds++;
     glBindFramebuffer(GL_FRAMEBUFFER, g_occ_fraw); glViewport(0, 0, OCC_N, OCC_N);
@@ -1009,7 +1062,7 @@ static void occ_update(Renderer *r, const Frame *f) {
 }
 /* --- the profiler (--profile): one query a pass, read back at once, which costs
  * a little itself. Otherwise the frame's own timer runs. --- */
-int g_render_profile;
+int g_render_profile, g_render_fresh;
 #define PROF_MAX 24
 static GLuint g_pq[PROF_MAX]; static const char *g_pn[PROF_MAX];
 static double g_plast; static double g_ps[PROF_MAX]; static int g_pc, g_pframes, g_popen;
@@ -1039,11 +1092,12 @@ static void prof_report(void) {
 #define PIC_W 6144
 #define PIC_H 1024
 #define PIC_STRIPS 384
-#define PIC_TAKES 2.5f
-static unsigned pic_c[3], pic_d[3], pic_f[3]; static dvec3 pic_eye[3], pic_air[3]; static float pic_time[3], pic_part, pic_slow = 1.f;
+#define PIC_TAKES 2.5f           /* seconds; less when the eye would leave it behind */
+#define PIC_STRAY 700.f          /* metres it may be from where a picture was taken */
+static unsigned pic_c[3], pic_d[3], pic_f[3]; static dvec3 pic_eye[3], pic_air[3]; static float pic_time[3], pic_part, pic_turn = PIC_TAKES;
 static int pic_a, pic_b = 1, pic_n = 2, pic_done;            /* shown, going over into, being painted */
 static double pic_was = -1.0, pic_anew;
-typedef struct PicSky { vec3 sun; float low, mid, base, top; int vol; } PicSky;
+typedef struct PicSky { vec3 sun; float low, mid; } PicSky;
 static PicSky pic_sky[3];                                     /* the weather and light each was painted in */
 /* A layer is one skin seen from over or under it: it can be a picture from nearer than
  * towers can, which stand before one another. */
@@ -1052,7 +1106,7 @@ static void far_strip(Renderer *r, const Frame *f, unsigned p, int upto, float a
     int k = pic_n;
     /* It is shown from one turn after now to three: painted from where we shall be
      * half way through that, it is never far from where we are. */
-    if (pic_done == 0) { pic_eye[k] = dv3_add(f->cam_pos, v3_to_dv3(v3_scale(f->ac_vel, ahead))); pic_sky[k] = sky; pic_air[k] = f->wind_off; pic_time[k] = f->time; }
+    if (pic_done == 0) { pic_eye[k] = dv3_add(f->cam_pos, v3_to_dv3(v3_scale(g_air_v, ahead))); pic_sky[k] = sky; pic_air[k] = f->wind_off; pic_time[k] = f->time; }
     if (upto > PIC_STRIPS) upto = PIC_STRIPS;
     if (upto <= pic_done) return;
     glUniform3f(loc(p, "uCamWorld"), (float)pic_eye[k].x, (float)pic_eye[k].y, (float)pic_eye[k].z);
@@ -1074,22 +1128,25 @@ static void far_paint(Renderer *r, const Frame *f, unsigned p, vec3 sun) {
         pic_f[k] = make_fbo(pic_c[k], pic_d[k]);
     }
     far_unbind(p);
-    float dt = pic_was < 0.0 ? 0.f : fmaxf((float)(f->time - pic_was), 0.f), step = fminf(dt, 1.f / 30.f);
-    if (step > 0.f) pic_slow += (dt / step - pic_slow) * 0.05f;
-    /* Another sky, another place or another hour: the pictures are of something
-     * that is no longer there. One new one then stands for both. */
-    const Weather *w = f->wx; PicSky now = { sun, w->low.cover, w->mid.cover, w->low.base, w->low.top, g_vol_on }, was = pic_sky[pic_b];
+    /* how much of a picture to paint now: a turn takes PIC_TAKES, longer when the
+     * frames are slow, but never so long that the eye strays from it */
+    float dt = pic_was < 0.0 ? 0.f : fmaxf((float)(f->time - pic_was), 0.f);
+    float part = clampf(fmaxf(fminf(dt, 1.f / 30.f) / PIC_TAKES, dt * v3_len(g_air_v) / PIC_STRAY), 0.f, 0.25f);
+    if (part > 0.f) pic_turn += (dt / part - pic_turn) * 0.1f;
+    /* Another sky, another place or another hour at a stroke: the pictures are of
+     * something that is no longer there. One new one then stands for both. */
+    const Weather *w = f->wx; PicSky now = { sun, g_low.cover, w->mid.cover }, was = pic_sky[pic_b];
     dvec3 off = dv3_sub(dv3_sub(f->cam_pos, f->wind_off), dv3_sub(pic_eye[pic_a], pic_air[pic_a]));
-    int anew = pic_was < 0.0 || dv3_dot(off, off) > 6000.0 * 6000.0 || v3_dot(sun, was.sun) < 0.9986f || now.vol != was.vol ||
-               fabsf(now.low - was.low) > 0.35f || fabsf(now.mid - was.mid) > 0.35f || fabsf(now.base - was.base) > 1500.f || fabsf(now.top - was.top) > 2500.f;
-    if (anew && (pic_was < 0.0 || f->time - pic_anew > 1.5f || f->time < pic_anew)) {
+    int moved = dv3_dot(off, off) > 3500.0 * 3500.0, changed = v3_dot(sun, was.sun) < 0.978f || fabsf(now.low - was.low) > 0.3f || fabsf(now.mid - was.mid) > 0.3f;
+    double since = f->time - pic_anew;
+    if (pic_was < 0.0 || since < 0.0 || (moved && since > 0.4) || (changed && since > 1.5)) {
         /* all of it at once, in pieces the driver will not lose patience with */
         pic_done = 0;
-        for (int s = 16; s <= PIC_STRIPS; s += 16) { far_strip(r, f, p, s, PIC_TAKES * 0.75f * pic_slow, now); glFinish(); }
+        for (int s = 16; s <= PIC_STRIPS; s += 16) { far_strip(r, f, p, s, 0.75f * pic_turn, now); glFinish(); }
         int k = pic_n; pic_a = pic_b = k; pic_n = (k + 1) % 3; pic_done = 0; pic_part = 0.f; pic_anew = f->time;
     } else {
-        pic_part += step / PIC_TAKES;
-        far_strip(r, f, p, (int)ceilf(PIC_STRIPS * fminf(pic_part, 1.f)), PIC_TAKES * 2.f * pic_slow, now);
+        pic_part += part;
+        far_strip(r, f, p, (int)ceilf(PIC_STRIPS * fminf(pic_part, 1.f)), 2.f * pic_turn, now);
         if (pic_part >= 1.f) { pic_part = 0.f; pic_a = pic_b; pic_b = pic_n; pic_n = pic_a != pic_b ? 3 - pic_a - pic_b : (pic_a + 1) % 3; pic_done = 0; }
     }
     pic_was = f->time;
@@ -1102,6 +1159,15 @@ static void far_bind(unsigned p, const Frame *f) {
     int a = pic_a, b = pic_b; dvec3 here = dv3_sub(f->cam_pos, f->wind_off), ea = dv3_sub(dv3_sub(pic_eye[a], pic_air[a]), here), eb = dv3_sub(dv3_sub(pic_eye[b], pic_air[b]), here);
     tex(p, "uPicA", 16, GL_TEXTURE_2D, pic_c[a]); tex(p, "uPicB", 17, GL_TEXTURE_2D, pic_c[b]); tex(p, "uPicDA", 18, GL_TEXTURE_2D, pic_d[a]); tex(p, "uPicDB", 19, GL_TEXTURE_2D, pic_d[b]);
     glUniform3f(loc(p, "uPicEyeA"), (float)ea.x, (float)ea.y, (float)ea.z); glUniform3f(loc(p, "uPicEyeB"), (float)eb.x, (float)eb.y, (float)eb.z); u1f(p, "uPicMix", pic_part); u1f(p, "uFarOn", 1.f); u2f(p, "uPicSize", (float)PIC_W, (float)PIC_H);
+}
+/* How fast the eye goes through the air: measured, since time itself may be
+ * running faster than the aircraft's own speed says. */
+static void eye_moves(const Frame *f) {
+    static dvec3 was; static float at = -1.f; dvec3 now = dv3_sub(f->cam_pos, f->wind_off);
+    if (at < 0.f) { g_air_v = f->ac_vel; g_air_dt = 1.f / 60.f; was = now; at = f->time; return; }
+    g_air_dt = f->time - at; if (g_air_dt <= 0.f) { g_air_dt = 0.f; return; }        /* the other eye, of the same moment */
+    vec3 v = v3_scale(dv3_to_v3(dv3_sub(now, was)), 1.f / g_air_dt); was = now; at = f->time;
+    if (v3_len(v) < 8000.f) g_air_v = v3_add(g_air_v, v3_scale(v3_sub(v, g_air_v), 0.15f));      /* more is a cut, not a flight */
 }
 void render_frame(Renderer *r, const Frame *f) {
     ensure_targets(r);
@@ -1167,10 +1233,10 @@ void render_frame(Renderer *r, const Frame *f) {
 
     prof_mark("weather+cshadow");
     /* --- 2. weather map and cloud shadows ------------------------------------ */
+    eye_moves(f); vol_update(r, f);
     static float wkey[40]; float wk[40]; memset(wk, 0, sizeof wk);
     { float tx = WEATHER_SIZE / WEATHER_N; wk[0] = (float)floor((f->cam_pos.x - f->ws->wind_offset_x) / tx); wk[1] = (float)floor((f->cam_pos.z - f->ws->wind_offset_z) / tx);
-      memcpy(wk + 2, &w->low, sizeof w->low); memcpy(wk + 2 + sizeof w->low / 4, &w->mid, sizeof w->mid); wk[36] = w->rain; wk[37] = w->snow; wk[38] = (float)f->tp->seed; }
-    vol_update(r, f);
+      wk[35] = (float)(g_vol_on ? g_vol_serial & 0xffff : -1); memcpy(wk + 2, &g_low, sizeof g_low); memcpy(wk + 2 + sizeof g_low / 4, &w->mid, sizeof w->mid); wk[36] = w->rain; wk[37] = w->snow; wk[38] = (float)f->tp->seed; }
     if (memcmp(wk, wkey, sizeof wk)) { memcpy(wkey, wk, sizeof wk);
     glBindFramebuffer(GL_FRAMEBUFFER, r->f_weather);
     glViewport(0, 0, WEATHER_N, WEATHER_N);
@@ -1181,7 +1247,7 @@ void render_frame(Renderer *r, const Frame *f) {
     vol_splat(r, f, wk[0] * (WEATHER_SIZE / WEATHER_N), wk[1] * (WEATHER_SIZE / WEATHER_N));
     }
 
-    float hmin = w->low.cover > 0.f ? w->low.base : 1e5f, hmax = w->low.cover > 0.f ? w->low.top : 0.f;
+    float hmin = g_low.cover > 0.f ? g_low.base : 1e5f, hmax = g_low.cover > 0.f ? g_low.top : 0.f;
     if (g_vol_on) hmax = g_vol_y0 + g_vol_h;       /* the heads of a tower stand over the layer's own top */
     if (w->mid.cover > 0.f) { hmin = fminf(hmin, w->mid.base); hmax = fmaxf(hmax, w->mid.top); }
     if (w->rain > 0.f || w->snow > 0.f) hmin = 0.f;
@@ -1539,7 +1605,7 @@ void render_frame(Renderer *r, const Frame *f) {
         glUniform3fv(loc(p, "uPointCol"), 4, pc);
         vec3 glow = v3_scale(v3(1.f, 0.62f, 0.3f), w->city_lights * L.night * L.pre * 0.00006f);
         u3v(p, "uCityGlow", glow);
-        far_paint(r, f, p, L.key_dir); glUniform1i(loc(p, "uSteps"), r->q.cloud_steps * 4 / 7); far_bind(p, f); prof_mark("cloud march");
+        if (!g_render_fresh) far_paint(r, f, p, L.key_dir); glUniform1i(loc(p, "uSteps"), r->q.cloud_steps * 4 / 7); far_bind(p, g_render_fresh ? NULL : f); if (g_render_fresh) u1f(p, "uFarOn", 0.f); prof_mark("cloud march");
         {
             static unsigned lc, ld, lf; static int lw, lh; int hw = (r->cw + 1) / 2, hh = (r->ch + 1) / 2;
             if (lw != hw || lh != hh) { glActiveTexture(GL_TEXTURE11); del_tex(&lc); del_tex(&ld); del_fbo(&lf); lw = hw; lh = hh;

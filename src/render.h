@@ -78,6 +78,7 @@ typedef struct Frame {
 
 #define MR_EYES 2
 extern int g_render_profile;     /* --profile: log what each pass costs */
+extern int g_render_fresh;       /* --fresh-clouds: no stored far clouds, to compare against */
 
 typedef struct Renderer {
     /* programs */

@@ -375,6 +375,15 @@ static CloudLayer lerp_layer(CloudLayer a, CloudLayer b, float t) {
     /* a layer that is not there has no height: it grows where the other is */
     if (a.cover <= 0.f) { CloudLayer z = b; z.cover = 0.f; a = z; }
     if (b.cover <= 0.f) { CloudLayer z = a; z.cover = 0.f; b = z; }
+    /* Clouds of another size or another height are other clouds. Drawn out from
+     * the one into the other they would race across the sky, their spacing
+     * growing under them: so the old ones thin away first, and the new gather. */
+    if (fabsf(a.scale_km - b.scale_km) > 0.02f || fabsf(a.base - b.base) > 50.f || fabsf(a.top - b.top) > 100.f ||
+        fabsf(a.type - b.type) > 0.05f) {
+        CloudLayer z = t < 0.5f ? a : b;
+        z.cover *= fabsf(1.f - 2.f * t);
+        return z;
+    }
     CloudLayer c;
     c.base = lerpf(a.base, b.base, t);
     c.top = lerpf(a.top, b.top, t);
