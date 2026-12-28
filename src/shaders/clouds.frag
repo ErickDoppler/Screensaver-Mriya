@@ -191,6 +191,7 @@ void main() {
     float tw = 0.0, ww = 0.0;
     vec4 xs = vec4(0.0);
     int guards = 0;
+    float last_od = -1.0, owed = 0.0;
 
     // The neighbours' rays, in a form good for any step.
     const float C = 400.0;
@@ -334,7 +335,15 @@ void main() {
                 vec3 sunL = light_at(p);
                 vec3 Ls = vec3(0.0);
                 if (d > 0.0) {
+#ifdef X_GY
+                    // a point that hardly shows takes its light from the last that did
+                    float shows = T * (1.0 - exp(-sigma * dt));
+                    owed += shows;
+                    if (last_od < 0.0 || owed > 0.07) { last_od = light_march(p, uLightDir); owed = 0.0; }
+                    float od = last_od;
+#else
                     float od = light_march(p, uLightDir);
+#endif
                     // multiple scattering as a few octaves of fainter, wider,
                     // less absorbed single scattering (Wrenninge)
                     float a = 1.0, b = 1.0, c = 1.0, ms = 0.0;
