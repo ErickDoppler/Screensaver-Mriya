@@ -406,9 +406,9 @@ static int same_sky(const Sky *a, const Sky *b) { return same_layer(&a->low, &b-
 static void sky_cut(WeatherState *w) { w->sky[0] = sky_of(&w->next); w->front = 0; w->sky_cuts++; }
 
 #define FRONT_TAKES       60.f        /* seconds for the clouds to change over, horizon to horizon */
-#define FRONT_TAKES_QUICK 36.f        /* any sooner and they are seen to pop */
+#define FRONT_TAKES_QUICK 45.f        /* any sooner and they are seen to pop */
 #define FRONT_REACH       112000.f    /* metres off that it comes up, and goes out of sight */
-#define FRONT_CARRIES     17000.f     /* metres that it moves the clouds themselves */
+#define FRONT_CARRIES     30000.f     /* metres that it moves the clouds: near by, nearly as fast as it goes itself, so they leave rather than melt */
 static void front_step(WeatherState *w, float dt, dvec3 ac) {
     double mx = ac.x - w->ac_was.x, mz = ac.z - w->ac_was.z, m = sqrt(mx * mx + mz * mz);
     if (m > 1e-3 && m < 5000.0) { w->head_x = mx / m; w->head_z = mz / m; }
@@ -430,7 +430,7 @@ static void front_step(WeatherState *w, float dt, dvec3 ac) {
         w->front_t += dq;
         float t = clampf(w->front_t, 0.f, 1.f), u = 2.f * t - 1.f;
         /* quick where it is far off, slow as it goes over */
-        double e = FRONT_REACH * (0.38 * u + 0.62 * u * u * u);
+        double e = FRONT_REACH * (0.31 * u + 0.69 * u * u * u);
         if (w->front_t > 0.f) {
             double go = 2.0 * FRONT_CARRIES * sin(MR_PI * t) * sin(MR_PI * t) * dq;
             w->wind_offset_x += w->front_dx * go; w->wind_offset_z += w->front_dz * go;

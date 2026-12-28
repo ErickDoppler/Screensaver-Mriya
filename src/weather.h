@@ -57,7 +57,7 @@ typedef struct Weather {
 
 /* What of the weather hangs in the sky and has its place there. */
 typedef struct Sky { CloudLayer low, mid; float rain; } Sky;
-#define FRONT_HALF 20000.f            /* metres from a front's middle to where the sky is all there */
+#define FRONT_HALF 26000.f            /* metres from a front's middle to where the sky is all there */
 
 typedef struct WeatherState {
     int     kind;                     /* the scenario showing (or arriving) */
