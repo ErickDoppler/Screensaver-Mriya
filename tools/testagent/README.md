@@ -10,7 +10,7 @@ One file, no dependencies beyond Windows. Copy it, double-click it, done.
 
 ## On the test machine
 
-1. Copy `mriya-testagent.exe` into a folder of its own (it makes `work\` and
+1. Copy `mriya-testagent-v2.exe` into a folder of its own (it makes `work\` and
    `token.txt` beside itself).
 2. Double-click it. A window opens and prints the addresses it can be reached
    at, and the token.
@@ -27,7 +27,7 @@ same when it is started again; delete that file for a new token.
 
 | Call | What it does |
 |---|---|
-| `GET /ping` | answers `mriya-testagent 1 <host>` - no token, for finding it |
+| `GET /ping` | answers `mriya-testagent 2 <host>` - no token, for finding it |
 | `GET /info?t=T` | machine, CPU, RAM, every GPU with its memory, every display with its resolution and refresh |
 | `POST /upload?t=T&name=Mriya.scr` | the build, as the body of the request |
 | `POST /run?t=T&exe=Mriya.scr&args=...&timeout=120` | runs it in the work folder; answers with a run id |
