@@ -970,18 +970,19 @@ int render_project_dir(const Frame *f, float aspect, vec3 dir, float *u, float *
 static unsigned g_occ_raw, g_occ, g_occ_fraw, g_occ_f[OCC_MIPS], g_p_occ, g_p_dil, g_p_down;
 static float g_occ_key[32]; static int g_occ_builds; static int g_skip_on;
 static const char *OCC_BUILD =
+"#ifdef X_GY\n#define OCC_K 6\n#define OCC_O (-0.5)\n#else\n#define OCC_K 4\n#define OCC_O 0.5\n#endif\n"
 "in vec2 vUV; out vec4 o;\n"
 "bool any_cloud(vec3 q, float a, vec4 l0, vec4 l1, float c, float h) { gLod = 0.0; gDx = vec3(1e-3);\n"
 " if (layer_density(q, a, l0, l1, c, h, 0.0) > 0.0) return true;\n"
 " gDx = vec3(l1.y * 3000.0 / 128.0 * 1.6, 0.0, 0.0); return layer_density(q, a, l0, l1, c, h, 0.0) > 0.0; }\n"
 "void main(){ vec4 r = vec4(-3e4); float tx = uWMSize / 512.0; vec2 c = floor(vUV * 512.0);\n"
-" for (int y = 0; y < 4; ++y) for (int x = 0; x < 4; ++x) {\n"
-"  vec2 air = uWMCenter + (c + (vec2(x, y) + 0.5) * 0.25 - 256.0) * tx; vec4 w = weather_at(air);\n"
+" for (int y = 0; y < OCC_K; ++y) for (int x = 0; x < OCC_K; ++x) {\n"
+"  vec2 air = uWMCenter + (c + (vec2(x, y) + OCC_O) * 0.25 - 256.0) * tx; vec4 w = weather_at(air);\n"
 "  if (w.a > 0.0 && uRain > 0.0) r.xy = max(r.xy, vec2(2e4, uLow0.x + 200.0));\n"
 "#ifdef X_GY\n"
 "  if (uLow1.w < 0.5 && x == 0 && y == 0) { float sd = gy_side(uLow0, gy_big(uLow0, uLow1)); if (sd > 0.0) for (int j = -4; j <= 4; ++j) for (int i = -4; i <= 4; ++i) w = max(w, weather_at(uWMCenter + (c + 0.5 - 256.0) * tx + vec2(i, j) * (sd + tx) * 0.25)); }\n"
-"  if (uLow1.w > 0.5) { if (w.r > 0.0) r.xy = max(r.xy, vec2(-uLow0.x, uLow0.x + w.r * (uLow0.y - uLow0.x) + 60.0)); } else if (w.r >= 0.03) { float H = uLow0.y - uLow0.x, g = gy_big(uLow0, uLow1); r.xy = max(r.xy, vec2(-uLow0.x, uLow0.x + w.r * H + 0.40 * gy_amp(uLow0.w) * g + 30.0)); }\n"
-"  if (uMid0.z > 0.0 && w.b >= 0.03) { float H = uMid0.y - uMid0.x, g = gy_big(uMid0, uMid1); r.zw = max(r.zw, vec2(-uMid0.x, uMid0.x + w.b * H + 0.40 * gy_amp(uMid0.w) * g + 30.0)); }\n"
+"  if (uLow1.w > 0.5) { if (w.r > 0.0) r.xy = max(r.xy, vec2(-uLow0.x, uLow0.x + w.r * (uLow0.y - uLow0.x) + 60.0)); } else if (w.r >= 0.03) { float H = uLow0.y - uLow0.x, g = gy_big(uLow0, uLow1); r.xy = max(r.xy, vec2(-uLow0.x, uLow0.x + w.r * H + 0.36 * gy_amp(uLow0.w) * g + 10.0)); }\n"
+"  if (uMid0.z > 0.0 && w.b >= 0.03) { float H = uMid0.y - uMid0.x, g = gy_big(uMid0, uMid1); r.zw = max(r.zw, vec2(-uMid0.x, uMid0.x + w.b * H + 0.36 * gy_amp(uMid0.w) * g + 10.0)); }\n"
 "#else\n"
 "  if (w.r >= 0.01) { float dz = (uLow0.y * 1.05 - uLow0.x) / 64.0;\n"
 "   for (int k = 0; k < 64; ++k) { float a = uLow0.x + (float(k) + 0.5) * dz;\n"
@@ -992,8 +993,9 @@ static const char *OCC_BUILD =
 "#endif\n"
 " } o = r; }\n";
 static const char *OCC_DIL =
+"#ifdef X_GY\n#define DIL 0\n#else\n#define DIL 1\n#endif\n"
 "uniform sampler2D uSrc; out vec4 o; void main(){ ivec2 p = ivec2(gl_FragCoord.xy); vec4 r = vec4(-3e4);\n"
-" for (int y = -1; y <= 1; ++y) for (int x = -1; x <= 1; ++x) r = max(r, texelFetch(uSrc, clamp(p + ivec2(x, y), ivec2(0), ivec2(511)), 0)); o = r; }\n";
+" for (int y = -DIL; y <= DIL; ++y) for (int x = -DIL; x <= DIL; ++x) r = max(r, texelFetch(uSrc, clamp(p + ivec2(x, y), ivec2(0), ivec2(511)), 0)); o = r; }\n";
 static const char *OCC_DOWN =
 "uniform sampler2D uSrc; uniform float uLod; out vec4 o; void main(){ ivec2 p = ivec2(gl_FragCoord.xy) * 2; int l = int(uLod);\n"
 " o = max(max(texelFetch(uSrc, p, l), texelFetch(uSrc, p + ivec2(1, 0), l)), max(texelFetch(uSrc, p + ivec2(0, 1), l), texelFetch(uSrc, p + ivec2(1, 1), l))); }\n";
