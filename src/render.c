@@ -1605,7 +1605,8 @@ void render_frame(Renderer *r, const Frame *f) {
         glUniform3fv(loc(p, "uPointCol"), 4, pc);
         vec3 glow = v3_scale(v3(1.f, 0.62f, 0.3f), w->city_lights * L.night * L.pre * 0.00006f);
         u3v(p, "uCityGlow", glow);
-        if (!g_render_fresh) far_paint(r, f, p, L.key_dir); glUniform1i(loc(p, "uSteps"), r->q.cloud_steps * 4 / 7); far_bind(p, g_render_fresh ? NULL : f); if (g_render_fresh) u1f(p, "uFarOn", 0.f); prof_mark("cloud march");
+        if (!g_render_fresh) far_paint(r, f, p, L.key_dir);
+        glUniform1i(loc(p, "uSteps"), r->q.cloud_steps * 4 / 7); far_bind(p, g_render_fresh ? NULL : f); if (g_render_fresh) u1f(p, "uFarOn", 0.f); prof_mark("cloud march");
         {
             static unsigned lc, ld, lf; static int lw, lh; int hw = (r->cw + 1) / 2, hh = (r->ch + 1) / 2;
             if (lw != hw || lh != hh) { glActiveTexture(GL_TEXTURE11); del_tex(&lc); del_tex(&ld); del_fbo(&lf); lw = hw; lh = hh;
