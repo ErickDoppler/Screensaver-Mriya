@@ -93,6 +93,14 @@ float billow(vec3 p, float fine) {
     return s / all;
 }
 float gy_big(vec4 l0, vec4 l1) { return clamp(min((l0.y - l0.x) * 0.50, l1.y * 1600.0 * 0.34), 120.0, 2600.0); }
+// How far its sides bulge: a tall cloud is billows all the way up, not a curtain.
+float gy_side(vec4 l0, float big) { return big * 0.80 * smoothstep(0.35, 0.8, l0.w); }
+vec2 gy_bulge(vec3 air3, float big) {
+    vec3 q = air3 / (big * 0.95) + 5.3;
+    q += 0.4 * sin(q.yzx * 1.27 + 1.5 * sin(q.zxy * 0.61));
+    vec3 z = kAslant * q * 2.3 + 9.1;
+    return clamp((vec2(dice(q), dice(q + 23.7)) - 0.5) * 1.45 + (vec2(dice(z), dice(z + 31.1)) - 0.5) * 0.7, -1.0, 1.0);
+}
 float gy_amp(float type) { return mix(0.95, 1.9, smoothstep(0.10, 0.60, type)); }
 float layer_density(vec3 air3, float alt, vec4 l0, vec4 l1, float top, float unused_, float detail) {
     float H = l0.y - l0.x, u = (alt - l0.x) / H;
@@ -193,8 +201,12 @@ float layer_density(vec3 air3, float alt, vec4 l0, vec4 l1, float cover_map,
 float cloud_density(vec3 prel, float detail, out float hfrac) {
     float alt = altitude_of(prel);
     vec2 air = uCamWorld.xz + prel.xz - uAirOffset;
-    vec4 w = weather_at(air);
     vec3 air3 = vec3(air.x, alt, air.y);
+#ifdef X_GY
+    { float big = gy_big(uLow0, uLow1), side = gy_side(uLow0, big);
+      if (side > 0.0 && alt > uLow0.x && alt < uLow0.y * 1.3) air += gy_bulge(air3, big) * side * smoothstep(0.0, 0.12, (alt - uLow0.x) / (uLow0.y - uLow0.x)); }
+#endif
+    vec4 w = weather_at(air);
     float d = layer_density(air3, alt, uLow0, uLow1, w.r, w.g, detail);
     if (uMid0.z > 0.0)
         d += layer_density(air3 + vec3(5000.0, 0.0, 3000.0), alt, uMid0, uMid1, w.b, 0.8, detail);

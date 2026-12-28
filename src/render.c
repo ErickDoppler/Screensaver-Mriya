@@ -879,6 +879,7 @@ static const char *OCC_BUILD =
 "  vec2 air = uWMCenter + (c + (vec2(x, y) + 0.5) * 0.25 - 256.0) * tx; vec4 w = weather_at(air);\n"
 "  if (w.a > 0.0 && uRain > 0.0) r.xy = max(r.xy, vec2(2e4, uLow0.x + 200.0));\n"
 "#ifdef X_GY\n"
+"  if (x == 0 && y == 0) { float sd = gy_side(uLow0, gy_big(uLow0, uLow1)); if (sd > 0.0) for (int j = -4; j <= 4; ++j) for (int i = -4; i <= 4; ++i) w = max(w, weather_at(uWMCenter + (c + 0.5 - 256.0) * tx + vec2(i, j) * (sd + tx) * 0.25)); }\n"
 "  if (w.r >= 0.03) { float H = uLow0.y - uLow0.x, g = gy_big(uLow0, uLow1); r.xy = max(r.xy, vec2(-uLow0.x, uLow0.x + w.r * H + 0.40 * gy_amp(uLow0.w) * g + 30.0)); }\n"
 "  if (uMid0.z > 0.0 && w.b >= 0.03) { float H = uMid0.y - uMid0.x, g = gy_big(uMid0, uMid1); r.zw = max(r.zw, vec2(-uMid0.x, uMid0.x + w.b * H + 0.40 * gy_amp(uMid0.w) * g + 30.0)); }\n"
 "#else\n"

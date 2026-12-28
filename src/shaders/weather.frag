@@ -127,14 +127,15 @@ float waves(vec2 p, float len, float salt) {
 }
 float smax(float a, float b, float k) { float h = saturate(0.5 + 0.5 * (a - b) / k); return mix(b, a, h) + k * h * (1.0 - h); }
 // One field of clouds, L metres to each at the most: 0 .. 1, how high over the base.
-float heads(vec2 p, float L, float cover, float type, int salt) {
+// `stand` is L over the layer's depth: no head stands taller than it is wide
+float heads(vec2 p, float L, float cover, float type, float stand, int salt) {
     float turn = float(salt) * 1.13 + 0.4;
     p = mat2(cos(turn), sin(turn), -sin(turn), cos(turn)) * p / L;
     vec2 c0 = floor(p);
     float top = 0.0;
     for (int y = -1; y <= 1; ++y) for (int x = -1; x <= 1; ++x) {
         ivec2 c = ivec2(c0) + ivec2(x, y);
-        float grown = smoothstep(0.0, 0.30, cover * 1.25 - hash2i(c + ivec2(salt * 131, 7)));   // (it swells as the sky fills)
+        float grown = smoothstep(0.0, 0.30, cover * 1.08 - hash2i(c + ivec2(salt * 131, 7)));   // (it swells as the sky fills)
         if (grown <= 0.0) continue;
         vec2 at = vec2(c) + 0.12 + 0.76 * vec2(hash2i(c + ivec2(17, salt * 71)), hash2i(c * 3 + ivec2(salt * 37, 5))) - p;
         float R = (0.40 + 0.38 * hash2i(c + ivec2(salt * 53, 91))) * grown;
@@ -144,12 +145,13 @@ float heads(vec2 p, float L, float cover, float type, int salt) {
             float r1 = hash2i(c * 7 + ivec2(k, salt)), r2 = hash2i(c * 5 + ivec2(salt, k * 3 + 1)), a = float(k) * 2.39996 + 6.2831853 * own;
             vec2 h = at + (k == 0 ? vec2(0.0) : vec2(cos(a), sin(a)) * R * (0.34 + 0.52 * r1));
             float rad = R * (k == 0 ? 0.62 : mix(0.26, 0.52, r2)), high = tall * (k == 0 ? 1.0 : mix(0.34, 0.90, r2 * r1 + 0.3 * r1)), q = 1.0 - dot(h, h) / (rad * rad);
-            if (q > 0.0) top = smax(top, high * sqrt(q), 0.05);
+            high = min(high, rad * stand * 2.1 + 0.05);
+            if (q > 0.0) top = smax(top, high * pow(q, 0.42), 0.05);
         }
     }
     return top;
 }
-float bodies(vec2 air, float cover, float type, float scale_km, float salt) {
+float bodies(vec2 air, float cover, float type, float scale_km, float deep, float salt) {
     if (cover <= 0.0) return 0.0;
     float L = scale_km * 1600.0;
     // everything is carried about, by long waves and by short ones over them
@@ -158,8 +160,8 @@ float bodies(vec2 air, float cover, float type, float scale_km, float salt) {
     float open_ = 4.0 * cover * (1.0 - cover);
     float c = saturate(cover + waves(p, 52000.0, salt + 21.0) * (0.10 + 0.45 * open_));
     int s = int(salt) * 3 + 1;
-    float top = heads(p, L, c, type, s);
-    top = smax(top, heads(p + 911.0, L * 0.47, c * 0.85, type, s + 1) * mix(0.72, 0.45, smoothstep(0.3, 0.8, type)), 0.05);
+    float top = heads(p, L, c, type, L / deep, s);
+    top = smax(top, heads(p + 911.0, L * 0.47, c * 0.60, type, L * 0.47 / deep, s + 1) * mix(0.72, 0.45, smoothstep(0.3, 0.8, type)), 0.05);
     // where the sky is nearly full they stand in a deck of their own making
     float fill = smoothstep(0.52, 0.88, c);
     if (fill > 0.0) {
@@ -172,7 +174,7 @@ float bodies(vec2 air, float cover, float type, float scale_km, float salt) {
 void main() {
     vec2 air = uWMCenter + (vUV - 0.5) * uWMSize;
 #ifdef X_GY
-    float low_ = bodies(air, uLow0.z, uLow0.w, uLow1.y, 0.0), mid_ = bodies(air, uMid0.z, uMid0.w, uMid1.y, 7.0);
+    float low_ = bodies(air, uLow0.z, uLow0.w, uLow1.y, max(uLow0.y - uLow0.x, 1.0), 0.0), mid_ = bodies(air, uMid0.z, uMid0.w, uMid1.y, max(uMid0.y - uMid0.x, 1.0), 7.0);
     frag = vec4(low_, 0.0, mid_, uRain * smoothstep(0.30, 0.62, low_) * (0.8 + 0.2 * waves(air, 5000.0, 3.0)));
     return;
 #endif
