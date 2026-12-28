@@ -112,19 +112,19 @@ uniform sampler3D uVolNA, uVolFA, uVolNB, uVolFB;     // how deep in a head of c
 uniform vec4 uVolCA, uVolHA, uVolCB, uVolHB;          // their middles; foot, height, metres of a fold
 float vol_density(vec3 air3, float alt, float detail, bool new_) {
     vec4 H = new_ ? uVolHB : uVolHA, C = new_ ? uVolCB : uVolCA;
-    float y = (alt - H.x) \/ H.y;
+    float y = (alt - H.x) / H.y;
     if (y <= 0.0 || y >= 1.0) return 0.0;
-    vec2 a = (air3.xz - C.xy) \/ 46080.0, b = (air3.xz - C.zw) \/ 184320.0;
+    vec2 a = (air3.xz - C.xy) / 46080.0, b = (air3.xz - C.zw) / 184320.0;
     float e = smoothstep(0.42, 0.48, max(abs(a.x), abs(a.y))), body = 0.0;
     if (e < 1.0) body = new_ ? textureLod(uVolNB, vec3(a + 0.5, y), 0.0).r : textureLod(uVolNA, vec3(a + 0.5, y), 0.0).r;
     if (e > 0.0) body = mix(body, new_ ? textureLod(uVolFB, vec3(b + 0.5, y), 0.0).r : textureLod(uVolFA, vec3(b + 0.5, y), 0.0).r, e);
     if (body < -0.72) return 0.0;
-    body += (billow(air3 \/ H.z + vec3(0.0, -uTime * 0.004, 0.0), folds(H.z, 5.5, mix(3.0, 5.0, detail))) - 0.62) * 2.0;
+    body += (billow(air3 / H.z + vec3(0.0, -uTime * 0.004, 0.0), folds(H.z, 5.5, mix(3.0, 5.0, detail))) - 0.62) * 2.0;
     return gy_thick(body) * smoothstep(0.0, 0.05, y) * smoothstep(1.0, 0.90, y);
 }
-\/\/ The heads of one sky, wherever they are: they are not cut at the line.
+// The heads of one sky, wherever they are: they are not cut at the line.
 float heads_of(vec3 air3, float alt, vec4 l1, float size, float detail, bool new_) {
-    return l1.w > 0.5 ? vol_density(air3, alt, detail, new_) * l1.x * clamp(330.0 \/ size, 0.14, 0.9) : 0.0;
+    return l1.w > 0.5 ? vol_density(air3, alt, detail, new_) * l1.x * clamp(330.0 / size, 0.14, 0.9) : 0.0;
 }
 float layer_density(vec3 air3, float alt, vec4 l0, vec4 l1, float top, float unused_, float detail) {
     if (l1.w > 0.5) return 0.0;                 // it stands in heads: see heads_of

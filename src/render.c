@@ -755,10 +755,10 @@ static void vol_head(float x, float z, float y, float r) {
     if (g_nheads == g_cheads) { g_cheads = g_cheads ? g_cheads * 2 : 16384; g_heads = realloc(g_heads, sizeof(Head) * (size_t)g_cheads); }
     g_heads[g_nheads++] = (Head){ x, z, y, r };
 }
-\/* While two skies are about, each cloud is one's or the other's, whole. */
-static int g_side = -1; static double g_cut[3];          \/* which sky's are wanted; the line: way and place */
+/* While two skies are about, each cloud is one's or the other's, whole. */
+static int g_side = -1; static double g_cut[3];          /* which sky's are wanted; the line: way and place */
 static int new_side(double x, double z) {
-    double v = (x * g_cut[0] + z * g_cut[1] - g_cut[2]) \/ FRONT_HALF;
+    double v = (x * g_cut[0] + z * g_cut[1] - g_cut[2]) / FRONT_HALF;
     v += 0.17 * sin(x * 0.00031 + 2.0 * sin(z * 0.00013)) + 0.17 * sin(z * 0.00027 + 1.7 * sin(x * 0.00017) + 1.3);
     return v < 0.0;
 }
@@ -876,7 +876,7 @@ static void vol_update(Renderer *r, const Frame *f) {
     if (at_once && g_job.on && g_job.set) g_job.on = 0;
     for (int turn = r->frame_index <= 1 ? 0 : 1; turn < 2; ++turn) {      /* begun in the middle of a change: both skies at once */
     if (r->frame_index <= 1) at_once = 1;
-    \/* the one that is missing first, then whichever the eye has left furthest behind *\/
+    /* the one that is missing first, then whichever the eye has left furthest behind */
     if (!g_job.on) {
         int pick_ = -1; double most = 0.0;
         for (int i = 0; i < 2; ++i) {
