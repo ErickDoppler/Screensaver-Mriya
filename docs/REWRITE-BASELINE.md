@@ -50,8 +50,38 @@ Per pass, towering, quality 100, mean of 40 frames:
 * **Clouds** march up to 140 steps in every pixel of their buffer.
 * **Everything else is about 21 ms**, already over the budget by itself.
 
-Not yet measured: video memory on the Iris (the agent's counters started too
-early; fixed in agent version 2) and at 3840x2160.
+## What each part is worth
+
+Towering, quality 100, one sample, 18 frames each, with parts of the shaders
+switched off. These are bounds on what a change can save, not finished work.
+
+| Switched off | Terrain | Clouds | Whole frame |
+|---|---|---|---|
+| nothing | 82.4 ms | 104.3 | 204.8 |
+| terrain heights | 35.7 | 104.3 | 158.2 |
+| terrain land cover | 43.8 | 104.7 | 166.6 |
+| both | 4.3 | 103.4 | 125.7 |
+| clouds: hashed drags replaced by a texture read | 82.7 | 68.0 | 167.3 |
+| clouds: march toward the sun | 81.7 | 100.1 | 199.7 |
+| clouds: both | 81.9 | 64.4 | 162.9 |
+| clouds: both, 48 steps for 140 | 82.2 | 24.3 | 122.9 |
+| the same, cloud buffer at full size | 82.3 | 39.1 | 138.7 |
+| all of it, cloud buffer at full size | 4.2 | 38.6 | 59.9 |
+
+* Storing the heights is only half of it: the land cover has to be stored too.
+* The march toward the sun is cheap here. Most of the cost is stepping, much of
+  it probably through empty air, so skipping that comes before a light volume.
+* The last row still leaves 17 ms outside terrain and clouds.
+
+## Video memory
+
+Peak, from Windows' own counters.
+
+| | Peak |
+|---|---|
+| Iris Xe, 1920x1200, quality 100 | 540 MB (shared) |
+| Iris Xe, automatic quality | 210 MB (shared) |
+| RTX 3080 Ti, 3840x2160, quality 100, 2 samples | 1197 MB + 32 MB shared |
 
 ## VR audit, against the guide
 
