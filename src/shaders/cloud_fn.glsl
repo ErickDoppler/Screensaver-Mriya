@@ -102,7 +102,21 @@ vec2 gy_bulge(vec3 air3, float big) {
     return clamp((vec2(dice(q), dice(q + 23.7)) - 0.5) * 1.45 + (vec2(dice(z), dice(z + 31.1)) - 0.5) * 0.7, -1.0, 1.0);
 }
 float gy_amp(float type) { return mix(0.95, 1.9, smoothstep(0.10, 0.60, type)); }
+uniform sampler3D uVolN, uVolF;     // how deep in a head of cloud, near and fine, far and coarse
+uniform vec4 uVolC, uVolH;          // their middles; foot, height, metres of a fold
+float vol_density(vec3 air3, float alt, float detail) {
+    float y = (alt - uVolH.x) / uVolH.y;
+    if (y <= 0.0 || y >= 1.0) return 0.0;
+    vec2 a = (air3.xz - uVolC.xy) / 46080.0, b = (air3.xz - uVolC.zw) / 184320.0;
+    float e = smoothstep(0.42, 0.48, max(abs(a.x), abs(a.y))), body = 0.0;
+    if (e < 1.0) body = textureLod(uVolN, vec3(a + 0.5, y), 0.0).r;
+    if (e > 0.0) body = mix(body, textureLod(uVolF, vec3(b + 0.5, y), 0.0).r, e);
+    if (body < -0.72) return 0.0;
+    body += (billow(air3 / uVolH.z + vec3(0.0, -uTime * 0.004, 0.0), mix(3.0, 5.0, detail)) - 0.62) * 2.0;
+    return saturate(body * 5.0) * smoothstep(0.0, 0.03, y);
+}
 float layer_density(vec3 air3, float alt, vec4 l0, vec4 l1, float top, float unused_, float detail) {
+    if (l1.w > 0.5) return vol_density(air3, alt, detail) * l1.x * clamp(330.0 / uVolH.z, 0.14, 0.9);
     float H = l0.y - l0.x, u = (alt - l0.x) / H;
     if (top < 0.03 || u < 0.0 || u > 1.5) return 0.0;
     float big = gy_big(l0, l1), amp = gy_amp(l0.w), body = min((top - u) * H / big, 1.1);
@@ -204,7 +218,7 @@ float cloud_density(vec3 prel, float detail, out float hfrac) {
     vec3 air3 = vec3(air.x, alt, air.y);
 #ifdef X_GY
     { float big = gy_big(uLow0, uLow1), side = gy_side(uLow0, big);
-      if (side > 0.0 && alt > uLow0.x && alt < uLow0.y * 1.3) air += gy_bulge(air3, big) * side * smoothstep(0.0, 0.12, (alt - uLow0.x) / (uLow0.y - uLow0.x)); }
+      if (uLow1.w < 0.5 && side > 0.0 && alt > uLow0.x && alt < uLow0.y * 1.3) air += gy_bulge(air3, big) * side * smoothstep(0.0, 0.12, (alt - uLow0.x) / (uLow0.y - uLow0.x)); }
 #endif
     vec4 w = weather_at(air);
     float d = layer_density(air3, alt, uLow0, uLow1, w.r, w.g, detail);

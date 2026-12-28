@@ -38,7 +38,7 @@ extern const char shader_common_glsl[], shader_atmosphere_glsl[], shader_terrain
 #define AP_N 32
 #define NOISE_BASE 128
 #define NOISE_DETAIL 32
-static int g_gy;                    /* X_GY: every cloud built as The Graveyard builds its own */
+static int g_gy, g_vol_on;                    /* X_GY: every cloud built as The Graveyard builds its own */
 #define WEATHER_N (g_gy ? 1024 : 512)
 #define WEATHER_SIZE 180000.f      /* metres across */
 #define CSHADOW_N 512
@@ -693,7 +693,7 @@ static void set_clouds(unsigned p, const Frame *f) {
     u2f(p, "uWMCenter", cx, cz);
     u1f(p, "uWMSize", WEATHER_SIZE);
     u4f(p, "uLow0", w->low.base, w->low.top, w->low.cover, w->low.type);
-    u4f(p, "uLow1", w->low.density, w->low.scale_km, w->low.erosion, 0.f);
+    u4f(p, "uLow1", w->low.density, w->low.scale_km, w->low.erosion, g_vol_on ? 1.f : 0.f);
     u4f(p, "uMid0", w->mid.base, w->mid.top, w->mid.cover, w->mid.type);
     u4f(p, "uMid1", w->mid.density, w->mid.scale_km, w->mid.erosion, 0.f);
     u1f(p, "uRain", fmaxf(w->rain, w->snow));
@@ -727,6 +727,100 @@ static void set_luts(unsigned p, Renderer *r, int first_unit) {
     tex(p, "uAerialTLUT", first_unit + 3, GL_TEXTURE_2D, r->t_aerialT);
 }
 
+/* --- heaps and towers, ball upon ball ------------------------------------------
+ * Every cloud is four turrets of five heads, thrown as The Graveyard throws them
+ * (Copyright (c) 2026 Andrii Kamlyk, MIT License), and all the heads of the sky
+ * round about are kept in two tables: how deep in a head each spot lies. One is
+ * fine and near, one goes to the edge of the weather map. */
+#define VOL_N 512
+#define VOL_Y 40
+static unsigned g_vol[2], g_vol_f, g_vol_p, g_vol_vbo, g_vol_vao; static float g_vol_big = 1.f, g_vol_key[24], g_vol_y0, g_vol_h; static double g_vol_cx[2], g_vol_cz[2];
+static const float VOL_SIZE[2] = { 46080.f, 184320.f };
+typedef struct Head { float x, z, y, r; } Head;
+static Head *g_heads; static int g_nheads, g_cheads; static int g_vol_start[2][VOL_Y + 1];
+static float vol_rand(int x, int y, int z) { unsigned h = ((unsigned)x * 73856093u) ^ ((unsigned)y * 19349663u) ^ ((unsigned)z * 83492791u); h ^= h >> 13; h *= 0x5bd1e995u; h ^= h >> 15; return (float)(h & 0xffffu) / 65535.f; }
+/* a random wave over a random wave: weather.frag's waves(), for where clouds gather */
+static float vol_waves(double x, double z, double len, float salt) {
+    double v = 0, a = 1, all = 0, turn = salt * 1.71;
+    for (int i = 0; i < 6; ++i) {
+        double l = len * (0.78 + 0.44 * vol_rand((int)salt, i, 77)), dx = cos(turn), dz = sin(turn), p = x * dx + z * dz, q = -x * dz + z * dx;
+        double bend = 1.7 * sin(q / (l * 1.37) * 6.2831853 + i * 5.1 + salt) + 1.3 * sin((p * 0.6 + q * 0.8) / (l * 2.71) * 6.2831853 + i * 2.3 - salt);
+        v += a * sin(p / l * 6.2831853 + bend + i * 1.9 + salt * 3.0); all += a; a *= 0.74; len *= 0.617; turn += 2.39996 + 0.31 * i;
+    }
+    return (float)(v / all);
+}
+static void vol_head(float x, float z, float y, float r) {
+    if (g_nheads == g_cheads) { g_cheads = g_cheads ? g_cheads * 2 : 16384; g_heads = realloc(g_heads, sizeof(Head) * (size_t)g_cheads); }
+    g_heads[g_nheads++] = (Head){ x, z, y, r };
+}
+/* the clouds of one lattice, L metres to each, in air-mass metres from (cx, cz) */
+static void vol_field(const CloudLayer *l, double cx, double cz, float reach, double L, float cover, float tall_, int salt, float smallest) {
+    float H = l->top - l->base; int n = (int)(reach / L) + 2, ix = (int)floor(cx / L), iz = (int)floor(cz / L);
+    for (int j = iz - n; j <= iz + n; ++j) for (int i = ix - n; i <= ix + n; ++i) {
+        double x = (i + 0.05 + 0.90 * vol_rand(i, j, salt + 1)) * L, z = (j + 0.05 + 0.90 * vol_rand(i, j, salt + 2)) * L;
+        /* they gather and thin out, and nothing of the lattice is left in where they stand */
+        float c = clampf(cover + vol_waves(x, z, 52000.0, 21.f) * (0.12f + 1.6f * cover * (1.f - cover)), 0.f, 1.f);
+        double wx = x + vol_waves(x, z, 23000.0, 4.f) * L * 1.1, wz = z + vol_waves(x, z, 19000.0, 9.f) * L * 1.1; x = wx; z = wz;
+        float grown = smoothstepf(0.f, 0.35f, c * 1.15f - vol_rand(i, j, salt + 3)); if (grown < 0.12f) continue;
+        float own = vol_rand(i, j, salt + 4), R = (float)L * (0.20f + 0.26f * own * own + 0.06f * vol_rand(i, j, salt + 5)) * (0.45f + 0.55f * grown);
+        float h = fminf(H * tall_ * (0.45f + 0.55f * vol_rand(i, j, salt + 6)) * (0.5f + 0.5f * grown), R * 3.1f);
+        int seed = (i * 7349 + j * 911 + salt * 31) & 0xfffff;
+        for (int k = 0; k < 20; ++k) {
+            int m = k % 4, q = k / 4; float f = q / 4.f, turn = 1.5707963f * (m + vol_rand(seed, m, 1)), tall = m == 0 ? 0.90f : lerpf(0.30f, 0.74f, vol_rand(seed, m, 2)), high = tall * (0.06f + 0.86f * f);
+            float way = 6.2831853f * vol_rand(seed, k, 3), big = R * lerpf(0.62f, 0.40f, f) * (0.70f + 0.60f * vol_rand(seed, k, 4)) * (m == 0 ? 1.f : 0.82f), d = R * (m == 0 ? 0.12f : 0.78f) * (1.f - 0.35f * f);
+            if (big < smallest) continue;
+            vol_head((float)(x - cx) + cosf(turn) * d + cosf(way) * R * 0.24f - 0.42f * R * high * high, (float)(z - cz) + sinf(turn) * d + sinf(way) * R * 0.24f + 0.26f * R * high * high, h * high, big);
+        }
+    }
+}
+static const char *VOL_V = "layout(location = 0) in vec4 aH; uniform vec4 uV; out vec2 vP; flat out vec4 vH;\n"   /* uV: 1/half size, slice height, reach in radii, map mode */
+"void main(){ vec2 c = vec2(gl_VertexID & 1, gl_VertexID >> 1) * 2.0 - 1.0; vP = c * uV.z; vH = aH; gl_Position = vec4((aH.xy + c * aH.w * uV.z) * uV.x, 0.0, 1.0); }\n";
+static const char *VOL_F = "in vec2 vP; flat in vec4 vH; uniform vec4 uV; uniform vec2 uW; out vec4 o;\n"
+"void main(){ if (uV.w > 0.5) { float d = dot(vP, vP); if (d > uV.z * uV.z) discard; o = vec4((vH.z + vH.w * 1.15 * 1.72) * uW.x, 0.0, 0.0, uW.y * smoothstep(1.15, 0.6, sqrt(d)) * smoothstep(0.12, 0.35, vH.z * uW.x)); return; }\n"
+" float y = (uV.y - vH.z) / (vH.w * 1.15); o = vec4(1.0 - sqrt(dot(vP, vP) + y * y)); }\n";
+static void vol_update(Renderer *r, const Frame *f) {
+    const Weather *w = f->wx; const CloudLayer *l = &w->low; float H = l->top - l->base, L = l->scale_km * 1600.f;
+    g_vol_on = g_gy && l->cover > 0.f && l->type >= 0.45f; if (!g_vol_on) return;
+    if (!g_vol_p) {
+        const char *vs[] = { shader_common_glsl, VOL_V }, *fs[] = { shader_common_glsl, VOL_F }; g_vol_p = render_program(vs, 2, fs, 2, "vol");
+        glActiveTexture(GL_TEXTURE9); glGenTextures(2, g_vol);
+        for (int i = 0; i < 2; ++i) { glBindTexture(GL_TEXTURE_3D, g_vol[i]); glTexImage3D(GL_TEXTURE_3D, 0, GL_R16F, VOL_N, VOL_N, VOL_Y, 0, GL_RED, GL_FLOAT, NULL);
+            glTexParameteri(GL_TEXTURE_3D, GL_TEXTURE_MIN_FILTER, GL_LINEAR); glTexParameteri(GL_TEXTURE_3D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+            glTexParameteri(GL_TEXTURE_3D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE); glTexParameteri(GL_TEXTURE_3D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE); glTexParameteri(GL_TEXTURE_3D, GL_TEXTURE_WRAP_R, GL_CLAMP_TO_EDGE); }
+        glGenFramebuffers(1, &g_vol_f); glGenBuffers(1, &g_vol_vbo); glGenVertexArrays(1, &g_vol_vao);
+    }
+    double ax = f->cam_pos.x - f->ws->wind_offset_x, az = f->cam_pos.z - f->ws->wind_offset_z; float key[24]; memset(key, 0, sizeof key); memcpy(key, l, sizeof *l);
+    int same = !memcmp(key, g_vol_key, sizeof key); memcpy(g_vol_key, key, sizeof key);
+    g_vol_big = L * 0.30f * 0.50f * 1.55f; g_vol_y0 = l->base; g_vol_h = H * 1.35f;
+    static Head *inst; static int cinst;
+    for (int i = 0; i < 2; ++i) {
+        double step = VOL_SIZE[i] / 32.0, cx = floor(ax / step + 0.5) * step, cz = floor(az / step + 0.5) * step;
+        if (same && cx == g_vol_cx[i] && cz == g_vol_cz[i]) continue;
+        g_vol_cx[i] = cx; g_vol_cz[i] = cz; g_nheads = 0; float half = VOL_SIZE[i] * 0.5f, tex_ = VOL_SIZE[i] / VOL_N;
+        vol_field(l, cx, cz, half, L, l->cover, 1.f, 100, tex_ * 0.55f); vol_field(l, cx + 0.37 * L, cz, half, L * 0.43, l->cover * 0.55f, 0.55f, 200, tex_ * 0.55f);
+        glBindFramebuffer(GL_FRAMEBUFFER, g_vol_f); glViewport(0, 0, VOL_N, VOL_N); glUseProgram(g_vol_p); glBindVertexArray(g_vol_vao); glBindBuffer(GL_ARRAY_BUFFER, g_vol_vbo);
+        glEnable(GL_BLEND); glBlendEquation(GL_MAX); glDisable(GL_DEPTH_TEST); glEnableVertexAttribArray(0); glVertexAttribDivisor(0, 1); glVertexAttribPointer(0, 4, GL_FLOAT, GL_FALSE, 16, (void *)0);
+        for (int y = 0; y < VOL_Y; ++y) {
+            float yy = (y + 0.5f) / VOL_Y * g_vol_h; int n = 0; if (cinst < g_nheads) { cinst = g_nheads; inst = realloc(inst, sizeof(Head) * (size_t)cinst); }
+            for (int k = 0; k < g_nheads; ++k) if (fabsf(yy - g_heads[k].y) < g_heads[k].r * 1.15f * 1.8f) inst[n++] = g_heads[k];
+            glFramebufferTextureLayer(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, g_vol[i], 0, y); glClearColor(-1.f, -1.f, -1.f, -1.f); glClear(GL_COLOR_BUFFER_BIT);
+            if (!n) continue;
+            glBufferData(GL_ARRAY_BUFFER, (GLsizeiptr)(sizeof(Head) * (size_t)n), inst, GL_STREAM_DRAW); u4f(g_vol_p, "uV", 1.f / half, yy, 1.8f, 0.f); glDrawArraysInstanced(GL_TRIANGLE_STRIP, 0, 4, n);
+        }
+        if (i == 1) plat_log("clouds: %d heads out to %.0f km", g_nheads, half / 1000.f);
+        glDisable(GL_BLEND); glBlendEquation(GL_FUNC_ADD); glBindVertexArray(r->vao);
+    }
+}
+/* and onto the weather map, how high they reach over each spot */
+static void vol_splat(Renderer *r, const Frame *f, float mx, float mz) {
+    if (!g_vol_on) return;
+    const CloudLayer *l = &f->wx->low; float L = l->scale_km * 1600.f, tex_ = WEATHER_SIZE / WEATHER_N; g_nheads = 0;
+    vol_field(l, mx, mz, WEATHER_SIZE * 0.5f, L, l->cover, 1.f, 100, tex_ * 0.55f); vol_field(l, (double)mx + 0.37 * L, mz, WEATHER_SIZE * 0.5f, L * 0.43, l->cover * 0.55f, 0.55f, 200, tex_ * 0.55f);
+    glUseProgram(g_vol_p); glBindVertexArray(g_vol_vao); glBindBuffer(GL_ARRAY_BUFFER, g_vol_vbo); glEnable(GL_BLEND); glBlendEquation(GL_MAX);
+    glBufferData(GL_ARRAY_BUFFER, (GLsizeiptr)(sizeof(Head) * (size_t)g_nheads), g_heads, GL_STREAM_DRAW); glEnableVertexAttribArray(0); glVertexAttribDivisor(0, 1); glVertexAttribPointer(0, 4, GL_FLOAT, GL_FALSE, 16, (void *)0);
+    u4f(g_vol_p, "uV", 2.f / WEATHER_SIZE, 0.f, 1.8f, 1.f); u2f(g_vol_p, "uW", 1.f / (l->top - l->base), fmaxf(f->wx->rain, f->wx->snow)); glDrawArraysInstanced(GL_TRIANGLE_STRIP, 0, 4, g_nheads);
+    glDisable(GL_BLEND); glBlendEquation(GL_FUNC_ADD); glBindVertexArray(r->vao);
+}
 static unsigned soft_dice(void) {
     static unsigned t;
     if (!t) {
@@ -745,6 +839,10 @@ static void set_cloud_tex(unsigned p, Renderer *r, int first_unit) {
     tex(p, "uNoiseBase", first_unit, GL_TEXTURE_3D, r->t_noise_base);
     tex(p, "uNoiseDetail", first_unit + 1, GL_TEXTURE_3D, g_gy ? soft_dice() : r->t_noise_detail);
     tex(p, "uWeatherMap", first_unit + 2, GL_TEXTURE_2D, r->t_weather);
+    if (g_gy && g_vol[0]) {
+        tex(p, "uVolN", 9, GL_TEXTURE_3D, g_vol[0]); tex(p, "uVolF", 13, GL_TEXTURE_3D, g_vol[1]);
+        u4f(p, "uVolC", (float)g_vol_cx[0], (float)g_vol_cz[0], (float)g_vol_cx[1], (float)g_vol_cz[1]); u4f(p, "uVolH", g_vol_y0, g_vol_h, g_vol_big, 0.f);
+    }
 }
 
 /* The aircraft's lights: positions on the airframe, colours, and how they
@@ -879,8 +977,8 @@ static const char *OCC_BUILD =
 "  vec2 air = uWMCenter + (c + (vec2(x, y) + 0.5) * 0.25 - 256.0) * tx; vec4 w = weather_at(air);\n"
 "  if (w.a > 0.0 && uRain > 0.0) r.xy = max(r.xy, vec2(2e4, uLow0.x + 200.0));\n"
 "#ifdef X_GY\n"
-"  if (x == 0 && y == 0) { float sd = gy_side(uLow0, gy_big(uLow0, uLow1)); if (sd > 0.0) for (int j = -4; j <= 4; ++j) for (int i = -4; i <= 4; ++i) w = max(w, weather_at(uWMCenter + (c + 0.5 - 256.0) * tx + vec2(i, j) * (sd + tx) * 0.25)); }\n"
-"  if (w.r >= 0.03) { float H = uLow0.y - uLow0.x, g = gy_big(uLow0, uLow1); r.xy = max(r.xy, vec2(-uLow0.x, uLow0.x + w.r * H + 0.40 * gy_amp(uLow0.w) * g + 30.0)); }\n"
+"  if (uLow1.w < 0.5 && x == 0 && y == 0) { float sd = gy_side(uLow0, gy_big(uLow0, uLow1)); if (sd > 0.0) for (int j = -4; j <= 4; ++j) for (int i = -4; i <= 4; ++i) w = max(w, weather_at(uWMCenter + (c + 0.5 - 256.0) * tx + vec2(i, j) * (sd + tx) * 0.25)); }\n"
+"  if (uLow1.w > 0.5) { if (w.r > 0.0) r.xy = max(r.xy, vec2(-uLow0.x, uLow0.x + w.r * (uLow0.y - uLow0.x) + 60.0)); } else if (w.r >= 0.03) { float H = uLow0.y - uLow0.x, g = gy_big(uLow0, uLow1); r.xy = max(r.xy, vec2(-uLow0.x, uLow0.x + w.r * H + 0.40 * gy_amp(uLow0.w) * g + 30.0)); }\n"
 "  if (uMid0.z > 0.0 && w.b >= 0.03) { float H = uMid0.y - uMid0.x, g = gy_big(uMid0, uMid1); r.zw = max(r.zw, vec2(-uMid0.x, uMid0.x + w.b * H + 0.40 * gy_amp(uMid0.w) * g + 30.0)); }\n"
 "#else\n"
 "  if (w.r >= 0.01) { float dz = (uLow0.y * 1.05 - uLow0.x) / 64.0;\n"
@@ -1241,6 +1339,7 @@ void render_frame(Renderer *r, const Frame *f) {
     static float wkey[40]; float wk[40]; memset(wk, 0, sizeof wk);
     { float tx = WEATHER_SIZE / WEATHER_N; wk[0] = (float)floor((f->cam_pos.x - f->ws->wind_offset_x) / tx); wk[1] = (float)floor((f->cam_pos.z - f->ws->wind_offset_z) / tx);
       memcpy(wk + 2, &w->low, sizeof w->low); memcpy(wk + 2 + sizeof w->low / 4, &w->mid, sizeof w->mid); wk[36] = w->rain; wk[37] = w->snow; wk[38] = (float)f->tp->seed; }
+    vol_update(r, f);
     if (!g_gy || memcmp(wk, wkey, sizeof wk)) { memcpy(wkey, wk, sizeof wk);
     glBindFramebuffer(GL_FRAMEBUFFER, r->f_weather);
     glViewport(0, 0, WEATHER_N, WEATHER_N);
@@ -1248,6 +1347,7 @@ void render_frame(Renderer *r, const Frame *f) {
     set_clouds(r->p_weather, f);
     u1f(r->p_weather, "uSeedW", (float)(f->tp->seed % 1000u) * 0.37f);
     draw_fullscreen();
+    if (g_gy) vol_splat(r, f, wk[0] * (WEATHER_SIZE / WEATHER_N), wk[1] * (WEATHER_SIZE / WEATHER_N));
     }
 
     float hmin = w->low.cover > 0.f ? w->low.base : 1e5f, hmax = w->low.cover > 0.f ? w->low.top : 0.f;
