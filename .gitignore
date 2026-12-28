@@ -33,3 +33,8 @@ Thumbs.db
 # the kit decal sheet is only an input to tools/make_decals.py, and not ours
 # to redistribute
 res/textures/decals_reference.png
+
+# --- test agent ---
+tools/testagent/work/
+tools/testagent/token.txt
+tools/testagent/*.exe
