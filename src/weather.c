@@ -405,11 +405,11 @@ static int same_layer(const CloudLayer *a, const CloudLayer *b) {
 static int same_sky(const Sky *a, const Sky *b) { return same_layer(&a->low, &b->low) && same_layer(&a->mid, &b->mid) && fabsf(a->rain - b->rain) < 0.1f; }
 static void sky_cut(WeatherState *w) { w->sky[0] = sky_of(&w->next); w->front = 0; w->sky_cuts++; }
 
-#define FRONT_TAKES       40.f        /* seconds for the clouds to change over, horizon to horizon */
-#define FRONT_TAKES_QUICK 28.f        /* the user is waiting for it */
+#define FRONT_SPEED       8000.f      /* metres a second that it carries the clouds along */
 #define FRONT_REACH       112000.f    /* metres off that it comes up, and goes out of sight */
 #define FRONT_CARRIES     84000.0     /* metres it would move the clouds, going at its full pace all the time: near by almost
                                        * as fast as it goes itself, so that they come and leave rather than grow and melt */
+#define FRONT_TAKES       ((float)(FRONT_CARRIES / FRONT_SPEED))   /* seconds, horizon to horizon */
 static void front_step(WeatherState *w, float dt, dvec3 ac) {
     double mx = ac.x - w->ac_was.x, mz = ac.z - w->ac_was.z, m = sqrt(mx * mx + mz * mz);
     if (m > 1e-3 && m < 5000.0) { w->head_x = mx / m; w->head_z = mz / m; }
@@ -417,7 +417,7 @@ static void front_step(WeatherState *w, float dt, dvec3 ac) {
     Sky want = sky_of(&w->next);
     if (!w->front && w->passage_dir <= 0 && !same_sky(&want, &w->sky[0])) {
         w->sky[1] = want; w->front = 1;
-        w->front_len = w->quick ? FRONT_TAKES_QUICK : FRONT_TAKES;
+        w->front_len = FRONT_TAKES;
         w->front_t = -1.5f / w->front_len;                        /* a moment to make the clouds in */
         /* from ahead, and somewhat aslant */
         double hx = w->head_x, hz = w->head_z; if (hx == 0.0 && hz == 0.0) hz = -1.0;
@@ -426,8 +426,7 @@ static void front_step(WeatherState *w, float dt, dvec3 ac) {
     }
     int s = 0; float all = 1.f;
     if (w->front) {
-        /* one more change asked for meanwhile: this one makes way */
-        float dq = dt / w->front_len * (same_sky(&want, &w->sky[1]) ? 1.f : 1.6f);
+        float dq = dt / w->front_len;          /* one more change asked for meanwhile waits for it */
         w->front_t += dq;
         float t = clampf(w->front_t, 0.f, 1.f), u = 2.f * t - 1.f;
         /* quick where it is far off, at one slow pace over the last forty kilometres either way */

@@ -853,13 +853,15 @@ static void vol_update(Renderer *r, const Frame *f) {
         CloudSet t = g_set[0]; g_set[0] = g_set[1]; g_set[1] = t; g_set[1].have = 0; g_job.on = 0; g_sets_moved = 1; gone = ws->fronts;
     }
     double at[2] = { f->cam_pos.x - ws->wind_offset_x, f->cam_pos.z - ws->wind_offset_z }, c[2][2];
-    for (int i = 0; i < 2; ++i) for (int a = 0; a < 2; ++a) { double step = VOL_SIZE[1] / 32.0; c[i][a] = floor(at[a] / step + 0.5) * step; }
+    /* going fast they are made for where the eye will be by the time they are done */
+    double lead = 0.9 * smoothstepf(1000.f, 3000.f, v3_len(g_air_v)), to[2] = { at[0] + g_air_v.x * lead, at[1] + g_air_v.z * lead };
+    for (int i = 0; i < 2; ++i) for (int a = 0; a < 2; ++a) { double step = VOL_SIZE[1] / 32.0; c[i][a] = floor(to[a] / step + 0.5) * step; }
     int at_once = 0;
     for (int i = 0; i < 2; ++i) {
         CloudSet *q = &g_set[i];
-        int far_off = fabs(at[0] - q->cx[0]) > 18000.0 || fabs(at[1] - q->cz[0]) > 18000.0;
+        int far_off = fabs(at[0] - q->cx[0]) > 60000.0 || fabs(at[1] - q->cz[0]) > 60000.0;
         if (!on[i] || (q->have && (far_off || !same_clouds(&want[i], &q->low)))) q->have = 0;
-        if (g_job.on && g_job.set == i && (!on[i] || !same_clouds(&want[i], &g_job.l) || fabs(at[0] - g_job.cx[0]) > 18000.0 || fabs(at[1] - g_job.cz[0]) > 18000.0)) g_job.on = 0;
+        if (g_job.on && g_job.set == i && (!on[i] || !same_clouds(&want[i], &g_job.l) || fabs(at[0] - g_job.cx[0]) > 60000.0 || fabs(at[1] - g_job.cz[0]) > 60000.0)) g_job.on = 0;
         if (i == 0 && on[0] && !q->have) at_once = 1;         /* a cut: they were there all along */
     }
     if (at_once && g_job.on && g_job.set) g_job.on = 0;
@@ -1187,7 +1189,7 @@ static void far_paint(Renderer *r, const Frame *f, unsigned p, vec3 sun) {
      * something that is no longer there. One new one then stands for both. */
     PicSky now = { sun, f->ws->sky_cuts }, was = pic_sky[pic_b];
     dvec3 off = dv3_sub(dv3_sub(f->cam_pos, f->wind_off), dv3_sub(pic_eye[pic_a], pic_air[pic_a]));
-    int moved = dv3_dot(off, off) > 6000.0 * 6000.0, changed = v3_dot(sun, was.sun) < 0.978f || now.cuts != was.cuts;
+    int moved = dv3_dot(off, off) > (6000.0 + 1.5 * pic_turn * v3_len(g_air_v)) * (6000.0 + 1.5 * pic_turn * v3_len(g_air_v)), changed = v3_dot(sun, was.sun) < 0.978f || now.cuts != was.cuts;
     double since = f->time - pic_anew;
     if (pic_was < 0.0 || since < 0.0 || (moved && since > 0.4) || (changed && since > 1.5)) {
         /* all of it at once, in pieces the driver will not lose patience with */
@@ -1219,8 +1221,8 @@ static void eye_moves(const Frame *f) {
     if (at < 0.f) { g_air_v = f->ac_vel; g_air_dt = 1.f / 60.f; was = now; at = f->time; return; }
     g_air_dt = f->time - at; if (g_air_dt <= 0.f) { g_air_dt = 0.f; return; }        /* the other eye, of the same moment */
     vec3 v = v3_scale(dv3_to_v3(dv3_sub(now, was)), 1.f / g_air_dt); was = now; at = f->time;
-    if (v3_len(v) < 8000.f) g_air_v = v3_add(g_air_v, v3_scale(v3_sub(v, g_air_v), 0.15f));      /* more is a cut, not a flight */
-    float fv = front && f->ws->front ? (float)((f->ws->front_edge - edge) / g_air_dt) : 0.f; if (!front || !f->ws->front) g_front_v = 0.f; else g_front_v += (clampf(fv, -20000.f, 20000.f) - g_front_v) * 0.15f;
+    if (v3_len(v) < 25000.f) g_air_v = v3_add(g_air_v, v3_scale(v3_sub(v, g_air_v), 0.15f));      /* more is a cut, not a flight */
+    float fv = front && f->ws->front ? (float)((f->ws->front_edge - edge) / g_air_dt) : 0.f; if (!front || !f->ws->front) g_front_v = 0.f; else g_front_v += (clampf(fv, -80000.f, 80000.f) - g_front_v) * 0.15f;
     edge = f->ws->front_edge; front = f->ws->front;
 }
 void render_frame(Renderer *r, const Frame *f) {
