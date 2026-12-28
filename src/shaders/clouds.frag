@@ -44,6 +44,35 @@ uniform vec3  uPointCol[4];
 uniform vec3  uCityGlow;        // the lit towns' glow on the undersides
 uniform float uGlory;           // how much of the pilot's glory to show
 
+// --- the far clouds: a picture of the whole sky, painted a strip at a time ------
+// (After The Graveyard, Copyright (c) 2026 Andrii Kamlyk, MIT License.) Pass 3
+// paints it: nothing nearer than kNear, seen from where the eye was when it was
+// begun. The other passes march only as far as kFar and look the rest up.
+const float kNear = 9000.0, kFar = 11000.0;
+uniform float uFarOn;
+uniform vec2  uPicSize;
+uniform sampler2D uPicA, uPicB, uPicDA, uPicDB;
+uniform vec3  uPicEyeA, uPicEyeB;     // where each was painted from, from here
+uniform float uPicMix;
+// up and down it is closest drawn at the horizon, where the far clouds are
+float pic_up(float s) { return 1.5 * s * (0.3 + 0.7 * s * s); }
+float pic_at(float e) { float s = clamp(e / 1.5, -1.0, 1.0); for (int i = 0; i < 4; ++i) s -= (pic_up(s) - e) / (1.5 * (0.3 + 2.1 * s * s)); return s * 0.5 + 0.5; }
+vec2 pic_uv(vec3 d) { return vec2(atan(d.z, d.x) / 6.2831853, pic_at(asin(clamp(d.y, -1.0, 1.0)))); }
+// Where in a picture painted from `e` the cloud along `d` stands now: guess how far it is, look, and guess again.
+vec2 pic_find(sampler2D far_, vec3 e, vec3 d, out float D) {
+    D = 30000.0;
+    vec2 q = vec2(0.0);
+    for (int i = 0; i < 3; ++i) { vec3 k = normalize(d * D - e); q = pic_uv(k); D = clamp(dot(e + k * textureLod(far_, q, 0.0).r * 1000.0, d), kNear, 200000.0); }
+    return q;
+}
+// Smoothed between its dots, so that none shows as a square: four looks of the card's own make sixteen.
+vec4 pic_soft(sampler2D s, vec2 q) {
+    vec2 z = uPicSize, p = q * z - 0.5, i = floor(p), f = p - i;
+    vec2 w0 = (1.0 - f) * (1.0 - f) * (1.0 - f) / 6.0, w1 = (4.0 - 6.0 * f * f + 3.0 * f * f * f) / 6.0, w3 = f * f * f / 6.0, w2 = 1.0 - w0 - w1 - w3;
+    vec2 a = w0 + w1, b = w2 + w3, u = (i - 0.5 + w1 / a) / z, v = (i + 1.5 + w3 / b) / z;
+    return (textureLod(s, u, 0.0) * a.x + textureLod(s, vec2(v.x, u.y), 0.0) * b.x) * a.y + (textureLod(s, vec2(u.x, v.y), 0.0) * a.x + textureLod(s, v, 0.0) * b.x) * b.y;
+}
+
 float cam_r_km() { return (EARTH_R + uCamWorld.y) * 0.001; }
 
 vec3 light_at(vec3 prel) {
@@ -115,6 +144,11 @@ vec4 cirrus(vec3 rd, float scene_t) {
 void main() {
     vec2 ndc = vUV * 2.0 - 1.0;
     vec3 rd = normalize(uCamBasis * vec3(mix(uTanLo, uTanHi, ndc * 0.5 + 0.5), -1.0));
+    bool painting = uPass == 3.0;
+    if (painting) {
+        float az = gl_FragCoord.x / uPicSize.x * 6.2831853, el = pic_up(gl_FragCoord.y / uPicSize.y * 2.0 - 1.0);
+        rd = vec3(cos(el) * cos(az), sin(el), cos(el) * sin(az));
+    }
 
     // nearest surface under this low-res pixel (conservative: the closest of
     // the full-res pixels it covers)
@@ -128,13 +162,13 @@ void main() {
     scene_t = max(scene_t, texelFetch(uDistTex, min(ip + ivec2(1, 0), mx), 0).r);
     scene_t = max(scene_t, texelFetch(uDistTex, min(ip + ivec2(0, 1), mx), 0).r);
     scene_t = max(scene_t, texelFetch(uDistTex, min(ip + ivec2(1, 1), mx), 0).r);
-    if (scene_t < uAircraftReach) scene_t = 1e7;
+    if (painting || scene_t < uAircraftReach) scene_t = 1e7;
 
     vec4 ci = cirrus(rd, scene_t);
     bool cirrus_behind = uCamWorld.y < uCirrus.y;
 
     vec2 tr = slab(rd);
-    float t0 = max(tr.x, 0.0), t1 = min(min(tr.y, scene_t), uMaxDist);
+    float t0 = max(tr.x, painting ? kNear : 0.0), t1 = min(min(tr.y, scene_t), painting || uFarOn < 0.5 ? uMaxDist : kFar);
     vec3 S = vec3(0.0);
     float T = 1.0;
     float tw = 0.0, ww = 0.0;
@@ -261,6 +295,9 @@ void main() {
             // stepped line across the sky
             d *= smoothstep(uMaxDist, uMaxDist * 0.4, t);
             float rd_ = rain_density(p);
+            // the one takes over from the other gradually
+            if (painting) { float g = smoothstep(kNear, kFar, t); d *= g; rd_ *= g; }
+            else if (uFarOn > 0.5) { float g = smoothstep(kFar, kNear, t); d *= g; rd_ *= g; }
 #ifdef X_STAT
             { vec2 a2 = uCamWorld.xz + p.xz - uAirOffset; vec2 uv2 = (a2 - uWMCenter) / uWMSize + 0.5; vec4 w2 = weather_at(a2); float al = altitude_of(p);
               float lt = uLow0.x + (uLow0.y - uLow0.x) * (uLow0.w < 0.3 ? mix(0.55, 1.05, w2.g) : mix(0.35, 1.0, w2.g)); float lm = uMid0.x + (uMid0.y - uMid0.x) * (uMid0.w < 0.3 ? 0.95 : 0.87);
@@ -316,11 +353,32 @@ void main() {
             ++i;
         }
     }
+    if (painting) {
+        frag = vec4(S, T);
+        fragDepth = vec4((ww > 0.0 ? tw / ww : 40000.0) * 0.001, 0.0, 0.0, 1.0);
+        return;
+    }
     // aerial perspective between the camera and the cloud
     if (ww > 0.0) {
         vec3 aS, aT;
         aerial(vUV, tw / ww, aS, aT);
         S = S * aT + aS * (1.0 - T);
+    }
+    float nearD = ww > 0.0 ? tw / ww : 0.0, nearA = 1.0 - T;
+    if (uFarOn > 0.5 && T > 0.004) {
+        float DA, DB;
+        vec2 qa = pic_find(uPicDA, uPicEyeA, rd, DA), qb = pic_find(uPicDB, uPicEyeB, rd, DB);
+        vec4 f = mix(pic_soft(uPicA, qa), pic_soft(uPicB, qb), uPicMix);
+        float D = mix(DA, DB, uPicMix), seen = scene_t > 1e6 ? 1.0 : smoothstep(D * 0.96, D * 1.04, scene_t);
+        f = mix(vec4(0.0, 0.0, 0.0, 1.0), f, seen);
+        if (f.a < 0.9995) {
+            vec3 aS, aT;
+            aerial(vUV, D, aS, aT);
+            S += T * (f.rgb * aT + aS * (1.0 - f.a));
+            float w = T * (1.0 - f.a);
+            tw += w * D; ww += w;
+            T *= f.a;
+        }
     }
     // cirrus sits behind the clouds when we are below it, in front above it
     if (cirrus_behind) {

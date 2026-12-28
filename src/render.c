@@ -1721,7 +1721,61 @@ void render_frame(Renderer *r, const Frame *f) {
         glUniform3fv(loc(p, "uPointCol"), 4, pc);
         vec3 glow = v3_scale(v3(1.f, 0.62f, 0.3f), w->city_lights * L.night * L.pre * 0.00006f);
         u3v(p, "uCityGlow", glow);
-        static int half = -1; if (half < 0) half = strstr(GetCommandLineA(), "--x-half") != NULL;
+        if (far_on()) { far_paint(r, f, p); glUniform1i(loc(p, "uSteps"), r->q.cloud_steps * 4 / 7); far_bind(p, f); prof_mark("cloud march"); }
+        else { u1f(p, "uFarOn", 0.f); far_bind(p, NULL); }
+        N
+$s =~ s/\n        N\n/\n        /; 
+my $k = index($s, "void render_frame(Renderer *r, const Frame *f) {\n"); die 2 if $k < 0; substr($s, $k, 0) = <<'N';
+/* --- the far clouds, in a picture of the whole sky (see clouds.frag) ------------
+ * One is shown going over into the next while a third is painted, some of it in
+ * every frame, all of it from where the eye was when it was begun. */
+#define PIC_W 6144
+#define PIC_H 1024
+#define PIC_STRIPS 384
+#define PIC_TAKES 3.f
+static unsigned pic_c[3], pic_d[3], pic_f[3]; static dvec3 pic_eye[3], pic_air[3]; static float pic_time[3], pic_part; static int pic_at, pic_done; static double pic_was = -1.0;
+static int far_on(void) { static int on = -1; if (on < 0) on = strstr(GetCommandLineA(), "--x-far") != NULL; return on; }
+static void far_strip(Renderer *r, const Frame *f, unsigned p, int upto) {
+    int k = (pic_at + 2) % 3;
+    if (pic_done == 0) { pic_eye[k] = f->cam_pos; pic_air[k] = f->wind_off; pic_time[k] = f->time; }
+    if (upto > PIC_STRIPS) upto = PIC_STRIPS;
+    if (upto <= pic_done) return;
+    glUniform3f(loc(p, "uCamWorld"), (float)pic_eye[k].x, (float)pic_eye[k].y, (float)pic_eye[k].z);
+    u2f(p, "uAirOffset", (float)pic_air[k].x, (float)pic_air[k].z); u1f(p, "uTime", pic_time[k]);
+    u1f(p, "uPass", 3.f); u1f(p, "uFarOn", 1.f); u2f(p, "uPicSize", (float)PIC_W, (float)PIC_H); glUniform1i(loc(p, "uSteps"), 230);
+    glBindFramebuffer(GL_FRAMEBUFFER, pic_f[k]); glViewport(0, 0, PIC_W, PIC_H); glEnable(GL_SCISSOR_TEST);
+    glScissor(PIC_W / PIC_STRIPS * pic_done, 0, PIC_W / PIC_STRIPS * (upto - pic_done), PIC_H);
+    draw_fullscreen(); glDisable(GL_SCISSOR_TEST); pic_done = upto;
+}
+static void far_unbind(unsigned p) { static const char *n[4] = { "uPicA", "uPicB", "uPicDA", "uPicDB" }; for (int i = 0; i < 4; ++i) tex(p, n[i], 16 + i, GL_TEXTURE_2D, 0); }
+static void far_paint(Renderer *r, const Frame *f, unsigned p) {
+    prof_mark("far picture");
+    if (!pic_c[0]) for (int k = 0; k < 3; ++k) {
+        glActiveTexture(GL_TEXTURE0 + 16);
+        pic_c[k] = make_tex2d(PIC_W, PIC_H, GL_RGBA16F, GL_RGBA, GL_FLOAT, GL_LINEAR, GL_CLAMP_TO_EDGE); glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_REPEAT);
+        pic_d[k] = make_tex2d(PIC_W, PIC_H, GL_R16F, GL_RED, GL_FLOAT, GL_LINEAR, GL_CLAMP_TO_EDGE); glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_REPEAT);
+        pic_f[k] = make_fbo(pic_c[k], pic_d[k]);
+    }
+    far_unbind(p);
+    if (pic_was < 0.0) {        /* the first: all of all three, in pieces the driver will not lose patience with */
+        for (int k = 0; k < 3; ++k) { pic_done = 0; for (int s = 16; s <= PIC_STRIPS; s += 16) { far_strip(r, f, p, s); glFinish(); } pic_at = (pic_at + 1) % 3; }
+        pic_done = 0; pic_part = 0.f;
+    } else {
+        pic_part += clampf((float)(f->time - pic_was), 0.f, 1.f / 30.f) / PIC_TAKES;
+        far_strip(r, f, p, (int)ceilf(PIC_STRIPS * fminf(pic_part, 1.f)));
+        if (pic_part >= 1.f) { pic_part = 0.f; pic_at = (pic_at + 1) % 3; pic_done = 0; }
+    }
+    pic_was = f->time;
+    glUniform3f(loc(p, "uCamWorld"), (float)f->cam_pos.x, (float)f->cam_pos.y, (float)f->cam_pos.z);
+    u2f(p, "uAirOffset", (float)f->wind_off.x, (float)f->wind_off.z); u1f(p, "uTime", f->time);
+}
+static void far_bind(unsigned p, const Frame *f) {
+    if (!f) { far_unbind(p); return; }
+    int a = pic_at, b = (pic_at + 1) % 3; dvec3 here = dv3_sub(f->cam_pos, f->wind_off), ea = dv3_sub(dv3_sub(pic_eye[a], pic_air[a]), here), eb = dv3_sub(dv3_sub(pic_eye[b], pic_air[b]), here);
+    tex(p, "uPicA", 16, GL_TEXTURE_2D, pic_c[a]); tex(p, "uPicB", 17, GL_TEXTURE_2D, pic_c[b]); tex(p, "uPicDA", 18, GL_TEXTURE_2D, pic_d[a]); tex(p, "uPicDB", 19, GL_TEXTURE_2D, pic_d[b]);
+    glUniform3f(loc(p, "uPicEyeA"), (float)ea.x, (float)ea.y, (float)ea.z); glUniform3f(loc(p, "uPicEyeB"), (float)eb.x, (float)eb.y, (float)eb.z); u1f(p, "uPicMix", pic_part); u1f(p, "uFarOn", 1.f); u2f(p, "uPicSize", (float)PIC_W, (float)PIC_H);
+}
+static int half = -1; if (half < 0) half = strstr(GetCommandLineA(), "--x-half") != NULL;
         if (half) {
             static unsigned lc, ld, lf; static int lw, lh; int hw = (r->cw + 1) / 2, hh = (r->ch + 1) / 2;
             if (lw != hw || lh != hh) { glActiveTexture(GL_TEXTURE11); del_tex(&lc); del_tex(&ld); del_fbo(&lf); lw = hw; lh = hh;
