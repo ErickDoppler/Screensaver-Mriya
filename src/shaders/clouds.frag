@@ -48,7 +48,7 @@ uniform float uGlory;           // how much of the pilot's glory to show
 // (After The Graveyard, Copyright (c) 2026 Andrii Kamlyk, MIT License.) Pass 3
 // paints it: nothing nearer than kNear, seen from where the eye was when it was
 // begun. The other passes march only as far as kFar and look the rest up.
-const float kNear = 9000.0, kFar = 11000.0;
+const float kNear = 8500.0, kFar = 12500.0;
 uniform float uFarOn;
 uniform vec2  uPicSize;
 uniform sampler2D uPicA, uPicB, uPicDA, uPicDB;
@@ -62,7 +62,15 @@ vec2 pic_uv(vec3 d) { return vec2(atan(d.z, d.x) / 6.2831853, pic_at(asin(clamp(
 vec2 pic_find(sampler2D far_, vec3 e, vec3 d, out float D) {
     D = 30000.0;
     vec2 q = vec2(0.0);
-    for (int i = 0; i < 3; ++i) { vec3 k = normalize(d * D - e); q = pic_uv(k); D = clamp(dot(e + k * textureLod(far_, q, 0.0).r * 1000.0, d), kNear, 200000.0); }
+    for (int i = 0; i < 3; ++i) {
+        vec3 k = normalize(d * D - e);
+        q = pic_uv(k);
+        // One over the distance, weighed by how much cloud there is, and of a
+        // whole neighbourhood: at an outline it must not leap from the cloud to
+        // the empty sky beside it, or the picture tears there.
+        vec2 a = textureLod(far_, q, 4.0).rg + 0.05 * textureLod(far_, q, 6.0).rg + 0.002 * textureLod(far_, q, 8.0).rg + vec2(2.5e-7, 1e-6);
+        D = clamp(dot(e + k * (a.g / a.r) * 10000.0, d), kNear, 200000.0);
+    }
     return q;
 }
 // Smoothed between its dots, so that none shows as a square: four looks of the card's own make sixteen.
@@ -355,7 +363,8 @@ void main() {
     }
     if (painting) {
         frag = vec4(S, T);
-        fragDepth = vec4((ww > 0.0 ? tw / ww : 40000.0) * 0.001, 0.0, 0.0, 1.0);
+        float a = 1.0 - T;
+        fragDepth = ww > 0.0 ? vec4(a * 10000.0 / (tw / ww), a, 0.0, 1.0) : vec4(0.0, 0.0, 0.0, 1.0);
         return;
     }
     // aerial perspective between the camera and the cloud

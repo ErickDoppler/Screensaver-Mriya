@@ -1281,12 +1281,14 @@ static void gy_view(Renderer *r, const Frame *f, vec3 sun) {
 #define PIC_W 6144
 #define PIC_H 1024
 #define PIC_STRIPS 384
-#define PIC_TAKES 3.f
+#define PIC_TAKES 2.5f
 static unsigned pic_c[3], pic_d[3], pic_f[3]; static dvec3 pic_eye[3], pic_air[3]; static float pic_time[3], pic_part; static int pic_at, pic_done; static double pic_was = -1.0;
 static int far_on(void) { static int on = -1; if (on < 0) on = strstr(GetCommandLineA(), "--x-far") != NULL; return on; }
 static void far_strip(Renderer *r, const Frame *f, unsigned p, int upto) {
     int k = (pic_at + 2) % 3;
-    if (pic_done == 0) { pic_eye[k] = f->cam_pos; pic_air[k] = f->wind_off; pic_time[k] = f->time; }
+    /* It is shown from one turn after now to three: painted from where we shall be
+     * half way through that, it is never far from where we are. */
+    if (pic_done == 0) { pic_eye[k] = dv3_add(f->cam_pos, v3_to_dv3(v3_scale(f->ac_vel, pic_was < 0.0 ? (k == 2 ? 0.f : k == 0 ? PIC_TAKES * 0.5f : PIC_TAKES) : PIC_TAKES * 2.f))); pic_air[k] = f->wind_off; pic_time[k] = f->time; }
     if (upto > PIC_STRIPS) upto = PIC_STRIPS;
     if (upto <= pic_done) return;
     glUniform3f(loc(p, "uCamWorld"), (float)pic_eye[k].x, (float)pic_eye[k].y, (float)pic_eye[k].z);
@@ -1295,6 +1297,7 @@ static void far_strip(Renderer *r, const Frame *f, unsigned p, int upto) {
     glBindFramebuffer(GL_FRAMEBUFFER, pic_f[k]); glViewport(0, 0, PIC_W, PIC_H); glEnable(GL_SCISSOR_TEST);
     glScissor(PIC_W / PIC_STRIPS * pic_done, 0, PIC_W / PIC_STRIPS * (upto - pic_done), PIC_H);
     draw_fullscreen(); glDisable(GL_SCISSOR_TEST); pic_done = upto;
+    if (upto == PIC_STRIPS) { glActiveTexture(GL_TEXTURE0 + 16); glBindTexture(GL_TEXTURE_2D, pic_d[k]); glGenerateMipmap(GL_TEXTURE_2D); glBindTexture(GL_TEXTURE_2D, 0); }
 }
 static void far_unbind(unsigned p) { static const char *n[4] = { "uPicA", "uPicB", "uPicDA", "uPicDB" }; for (int i = 0; i < 4; ++i) tex(p, n[i], 16 + i, GL_TEXTURE_2D, 0); }
 static void far_paint(Renderer *r, const Frame *f, unsigned p) {
@@ -1302,7 +1305,8 @@ static void far_paint(Renderer *r, const Frame *f, unsigned p) {
     if (!pic_c[0]) for (int k = 0; k < 3; ++k) {
         glActiveTexture(GL_TEXTURE0 + 16);
         pic_c[k] = make_tex2d(PIC_W, PIC_H, GL_RGBA16F, GL_RGBA, GL_FLOAT, GL_LINEAR, GL_CLAMP_TO_EDGE); glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_REPEAT);
-        pic_d[k] = make_tex2d(PIC_W, PIC_H, GL_R16F, GL_RED, GL_FLOAT, GL_LINEAR, GL_CLAMP_TO_EDGE); glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_REPEAT);
+        pic_d[k] = make_tex2d(PIC_W, PIC_H, GL_RG16F, GL_RG, GL_FLOAT, GL_LINEAR, GL_CLAMP_TO_EDGE); glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_REPEAT);
+        glGenerateMipmap(GL_TEXTURE_2D); glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR_MIPMAP_LINEAR);
         pic_f[k] = make_fbo(pic_c[k], pic_d[k]);
     }
     far_unbind(p);
