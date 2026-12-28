@@ -27,9 +27,15 @@ The 3D engine and the tooling come from
 * **Clouds** are raymarched volumes: two layers of heaped and flat cloud, a
   cirrus veil, rain shafts and lightning, lit by a physically based sky (the
   sun, the moon and its phase, multiple scattering) and casting shadows on the
-  ground. Fly into one and the world goes grey. The shapes come from noise at
-  three scales that is dragged about by slower noise, so a deck of cloud has
-  waves and lumps in it but no pattern that repeats.
+  ground. Fly into one and the world goes grey. A heaped cloud is turrets of
+  rounded heads, folded by billows; where clouds gather, and where a deck
+  swells and opens, is a random wave bent by other random waves, so there is
+  no pattern that repeats. Clouds far off are kept in a picture of the sky
+  that is repainted a strip at a time, and only near ones are worked out for
+  every frame.
+* **A light mist** lies over the far country and thins as you climb. The
+  distance melts into the horizon; in the mountains it lies in the valleys and
+  the peaks stand out of it.
 * **27 weather scenarios** - clear, cumulus, towering cumulus, thunderstorm,
   heavy rain, sea of clouds, sunset, sunrise, moonlit night, night storm,
   moonlit deck, cirrus, snowfall, haze, blue hour, desert dust, aurora,
@@ -81,7 +87,7 @@ The 3D engine and the tooling come from
   behind an engine, between the engines, the tailplane, a chase plane, a
   wingman, and a free orbit round the aircraft.
 * **It behaves like a screensaver.** Automatic quality measures the frame time
-  on the first run and settles the render scale, cloud resolution and step
+  on the first run and settles the render scale, sampling and cloud step
   count so the GPU is busy for a third to a half of each frame - a quiet fan on
   a machine nobody is using. It runs on Intel integrated graphics, needs only
   OpenGL 3.3, is one file with no dependencies, and installs without
@@ -453,6 +459,7 @@ Developer switches (both platforms):
 | `--show-menu [page]` | start with the F2 settings panel up (3 = its settings page) |
 | `--trace` | log the flight every 15 frames |
 | `--log file.txt` | append diagnostics to a file |
+| `--profile` | log what each pass of the frame costs on the GPU |
 | `--<setting> <value>` | override any setting, e.g. `--weight 640 --time-scale 10` |
 
 On Windows, launching a `.scr` from Explorer replaces its arguments with
