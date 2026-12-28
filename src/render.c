@@ -793,7 +793,7 @@ static void vol_update(Renderer *r, const Frame *f) {
     if (!g_vol_on) return;
     double ax = f->cam_pos.x - f->ws->wind_offset_x, az = f->cam_pos.z - f->ws->wind_offset_z; float key[24]; memset(key, 0, sizeof key); memcpy(key, l, sizeof *l);
     int same = !memcmp(key, g_vol_key, sizeof key); memcpy(g_vol_key, key, sizeof key);
-    g_vol_big = L * 0.30f * 0.50f * 1.55f; g_vol_y0 = l->base; g_vol_h = H * 1.35f;
+    g_vol_big = L * 0.30f * 0.50f * 1.55f; g_vol_y0 = l->base; g_vol_h = H * 1.65f;
     static Head *inst; static int cinst;
     for (int i = 0; i < 2; ++i) {
         double step = VOL_SIZE[i] / 32.0, cx = floor(ax / step + 0.5) * step, cz = floor(az / step + 0.5) * step;
@@ -1406,6 +1406,7 @@ void render_frame(Renderer *r, const Frame *f) {
     }
 
     float hmin = w->low.cover > 0.f ? w->low.base : 1e5f, hmax = w->low.cover > 0.f ? w->low.top : 0.f;
+    if (g_vol_on) hmax = g_vol_y0 + g_vol_h;       /* the heads of a tower stand over the layer's own top */
     if (w->mid.cover > 0.f) { hmin = fminf(hmin, w->mid.base); hmax = fmaxf(hmax, w->mid.top); }
     if (w->rain > 0.f || w->snow > 0.f) hmin = 0.f;
     if (hmax <= hmin) { hmin = 0.f; hmax = 1.f; }

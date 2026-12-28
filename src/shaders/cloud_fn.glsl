@@ -119,7 +119,7 @@ float vol_density(vec3 air3, float alt, float detail) {
     if (e > 0.0) body = mix(body, textureLod(uVolF, vec3(b + 0.5, y), 0.0).r, e);
     if (body < -0.72) return 0.0;
     body += (billow(air3 / uVolH.z + vec3(0.0, -uTime * 0.004, 0.0), mix(3.0, 5.0, detail)) - 0.62) * 2.0;
-    return gy_thick(body) * smoothstep(0.0, 0.06, y);
+    return gy_thick(body) * smoothstep(0.0, 0.05, y) * smoothstep(1.0, 0.90, y);
 }
 float layer_density(vec3 air3, float alt, vec4 l0, vec4 l1, float top, float unused_, float detail) {
     if (l1.w > 0.5) return vol_density(air3, alt, detail) * l1.x * clamp(330.0 / uVolH.z, 0.14, 0.9);
