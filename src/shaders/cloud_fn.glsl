@@ -111,7 +111,7 @@ vec2 gy_bulge(vec3 air3, float big) {
 float gy_thick(float body) { float s = saturate(body); return s * s * (1.9 - 0.9 * s); }
 float gy_amp(float type) { return mix(0.95, 1.9, smoothstep(0.10, 0.60, type)); }
 uniform sampler3D uVolN, uVolF;     // how deep in a head of cloud, near and fine, far and coarse
-uniform vec4 uVolC, uVolH;          // their middles; foot, height, metres of a fold
+uniform vec4 uVolC, uVolH;          // their middles; foot, height, metres of a fold, how much has melted
 float vol_density(vec3 air3, float alt, float detail) {
     float y = (alt - uVolH.x) / uVolH.y;
     if (y <= 0.0 || y >= 1.0) return 0.0;
@@ -119,6 +119,12 @@ float vol_density(vec3 air3, float alt, float detail) {
     float e = smoothstep(0.42, 0.48, max(abs(a.x), abs(a.y))), body = 0.0;
     if (e < 1.0) body = textureLod(uVolN, vec3(a + 0.5, y), 0.0).r;
     if (e > 0.0) body = mix(body, textureLod(uVolF, vec3(b + 0.5, y), 0.0).r, e);
+    // Coming and going they melt where they stand, from the edge in, and not
+    // all together: a slow wave across the sky takes some before the others.
+    if (uVolH.w > 0.0) {
+        float turn = 0.5 + 0.25 * (sin(air3.x * 0.00041 + 2.1 * sin(air3.z * 0.00017)) + sin(air3.z * 0.00037 + 1.7 * sin(air3.x * 0.00023) + 1.3));
+        body -= clamp(uVolH.w * 1.7 - 0.7 * turn, 0.0, 1.0) * 1.9;
+    }
     if (body < -0.72) return 0.0;
     body += (billow(air3 / uVolH.z + vec3(0.0, -uTime * 0.004, 0.0), folds(uVolH.z, 5.5, mix(3.0, 5.0, detail))) - 0.62) * 2.0;
     return gy_thick(body) * smoothstep(0.0, 0.05, y) * smoothstep(1.0, 0.90, y);

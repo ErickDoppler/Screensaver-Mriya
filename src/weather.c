@@ -13,7 +13,7 @@
 
 static CloudLayer layer(float base, float top, float cover, float type,
                         float density, float scale_km, float erosion) {
-    CloudLayer c = { base, top, cover, type, density, scale_km, erosion };
+    CloudLayer c = { base, top, cover, type, density, scale_km, erosion, cover };
     return c;
 }
 
@@ -379,7 +379,7 @@ static CloudLayer lerp_layer(CloudLayer a, CloudLayer b, float t) {
      * the one into the other they would race across the sky, their spacing
      * growing under them: so the old ones thin away first, and the new gather. */
     if (fabsf(a.scale_km - b.scale_km) > 0.02f || fabsf(a.base - b.base) > 50.f || fabsf(a.top - b.top) > 100.f ||
-        fabsf(a.type - b.type) > 0.05f) {
+        fabsf(a.type - b.type) > 0.05f || fabsf(a.full - b.full) > 0.02f) {
         CloudLayer z = t < 0.5f ? a : b;
         z.cover *= fabsf(1.f - 2.f * t);
         return z;
@@ -392,6 +392,7 @@ static CloudLayer lerp_layer(CloudLayer a, CloudLayer b, float t) {
     c.density = lerpf(a.density, b.density, t);
     c.scale_km = lerpf(a.scale_km, b.scale_km, t);
     c.erosion = lerpf(a.erosion, b.erosion, t);
+    c.full = lerpf(a.full, b.full, t);
     return c;
 }
 

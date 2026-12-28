@@ -20,6 +20,7 @@ typedef struct CloudLayer {
     float density;        /* extinction multiplier */
     float scale_km;       /* horizontal size of the cloud features */
     float erosion;        /* how much the detail noise eats the edges (0..1) */
+    float full;           /* its cover when it is all there: cover is less while it comes or goes */
 } CloudLayer;
 
 typedef struct Weather {

@@ -721,7 +721,7 @@ static void set_luts(unsigned p, Renderer *r, int first_unit) {
 #define VOL_Y 40
 static unsigned g_vol[2], g_vol_f, g_vol_p, g_vol_vbo, g_vol_vao; static float g_vol_big = 1.f, g_vol_y0, g_vol_h; static double g_vol_cx[2], g_vol_cz[2];
 static unsigned g_vol_next[2], g_vol_far, g_vol_far_next; static int g_vol_nfar, g_vol_nfar_next, g_vol_serial;   /* the ones being filled; the far heads, for the map */
-static CloudLayer g_low;            /* the low layer as it is drawn: the one the tables hold */
+static float g_melt;                /* how much of the heaps has melted: 0 they are all there, 1 none is */
 static vec3 g_air_v; static float g_air_dt;     /* how the eye moves through the air, as measured */
 static const float VOL_SIZE[2] = { 46080.f, 184320.f };
 typedef struct Head { float x, z, y, r; } Head;
@@ -777,7 +777,7 @@ static unsigned vol_table(void) {
     return t;
 }
 static int same_clouds(const CloudLayer *a, const CloudLayer *b) {        /* the same ones, though there may be more or fewer */
-    return fabsf(a->scale_km - b->scale_km) < 0.01f && fabsf(a->base - b->base) < 60.f && fabsf(a->top - b->top) < 120.f;
+    return fabsf(a->scale_km - b->scale_km) < 0.01f && fabsf(a->base - b->base) < 60.f && fabsf(a->top - b->top) < 120.f && fabsf(a->full - b->full) < 0.02f;
 }
 /* The tables are filled a little in every frame, beside the ones in use, and
  * change places with them when they are done: all at once they would stop the
@@ -820,14 +820,18 @@ static void vol_step(Renderer *r) {
     g_vol_big = L * 0.30f * 0.50f * 1.55f; g_vol_y0 = l->base; g_vol_h = H * 1.65f; g_low = *l; ++g_vol_serial; j->on = 0;
 }
 static void vol_update(Renderer *r, const Frame *f) {
-    static CloudLayer held; static int have; const CloudLayer *l = &f->wx->low; int heaped = l->cover > 0.f && l->type >= 0.45f;
+    static CloudLayer held; static int have; const CloudLayer *now = &f->wx->low;
+    /* The tables hold them all, full grown: that they come and go is the shader's
+     * doing, in every frame. Thrown again for each step of it they would pop. */
+    CloudLayer whole = *now, *l = &whole; whole.full = fmaxf(now->full, now->cover); whole.cover = now->cover > 0.f ? whole.full : 0.f; whole.density = whole.erosion = 0.f;
+    float melt = 1.f - now->cover / fmaxf(whole.full, 1e-4f); int heaped = l->cover > 0.f && l->type >= 0.45f;
     if (!g_vol_p) {
         const char *vs[] = { shader_common_glsl, VOL_V }, *fs[] = { shader_common_glsl, VOL_F }; g_vol_p = render_program(vs, 2, fs, 2, "vol");
         /* the tables are there even when nothing fills them: a sampler must not be left hanging */
         for (int i = 0; i < 2; ++i) { g_vol[i] = vol_table(); g_vol_next[i] = vol_table(); }
         glGenFramebuffers(1, &g_vol_f); glGenBuffers(1, &g_vol_vbo); glGenBuffers(1, &g_vol_far); glGenBuffers(1, &g_vol_far_next); glGenVertexArrays(1, &g_vol_vao);
     }
-    if (!heaped) { g_vol_on = 0; g_low = *l; g_job.on = 0; have = 0; return; }
+    if (!heaped) { g_vol_on = 0; g_low = *now; g_job.on = 0; have = 0; return; }
     double at[2] = { f->cam_pos.x - f->ws->wind_offset_x, f->cam_pos.z - f->ws->wind_offset_z }, c[2][2];
     for (int i = 0; i < 2; ++i) for (int a = 0; a < 2; ++a) { double step = VOL_SIZE[1] / 32.0; c[i][a] = floor(at[a] / step + 0.5) * step; }
     int far_off = have && (fabs(at[0] - g_vol_cx[0]) > 18000.0 || fabs(at[1] - g_vol_cz[0]) > 18000.0);
@@ -846,11 +850,12 @@ static void vol_update(Renderer *r, const Frame *f) {
         float v = v3_len(g_air_v), within = fminf(!have || memcmp(l, &held, sizeof held) ? 1.2f : 5.f, 4500.f / fmaxf(v, 1.f)); int steps = 2 * (VOL_ROWS + VOL_Y / VOL_SLICES), n = (int)ceilf(steps * fminf(g_air_dt, 0.1f) / within);
         if (first || far_off) n = steps; else if (n > 12) n = 12;
         while (n-- > 0 && g_job.on) vol_step(r);
-        if (!g_job.on) { held = g_job.l; have = 1; }
+        if (!g_job.on) { if (!have) g_melt = first || far_off ? melt : 1.f; held = g_job.l; have = 1; }
     }
     g_vol_on = have;
-    if (have) { g_low = held; g_low.density = l->density; g_low.erosion = l->erosion; }
-    else { g_low = *l; g_low.cover = 0.f; }                    /* not thrown yet: a moment without them */
+    { float most = 0.3f * fminf(g_air_dt, 0.1f); g_melt += clampf(melt - g_melt, -most, most); }       /* never at a stroke */
+    if (have) { g_low = held; g_low.density = now->density; g_low.erosion = now->erosion; }
+    else { g_low = *now; g_low.cover = 0.f; }                    /* not thrown yet: a moment without them */
 }
 /* and onto the weather map, how high they reach over each spot */
 static void vol_splat(Renderer *r, const Frame *f, float mx, float mz) {
@@ -880,7 +885,7 @@ static void set_cloud_tex(unsigned p, Renderer *r, int first_unit) {
     tex(p, "uWeatherMap", first_unit + 2, GL_TEXTURE_2D, r->t_weather);
     if (g_vol[0]) {
         tex(p, "uVolN", 9, GL_TEXTURE_3D, g_vol[0]); tex(p, "uVolF", 13, GL_TEXTURE_3D, g_vol[1]);
-        u4f(p, "uVolC", (float)g_vol_cx[0], (float)g_vol_cz[0], (float)g_vol_cx[1], (float)g_vol_cz[1]); u4f(p, "uVolH", g_vol_y0, g_vol_h, g_vol_big, 0.f);
+        u4f(p, "uVolC", (float)g_vol_cx[0], (float)g_vol_cz[0], (float)g_vol_cx[1], (float)g_vol_cz[1]); u4f(p, "uVolH", g_vol_y0, g_vol_h, g_vol_big, g_melt);
     }
 }
 
@@ -1097,7 +1102,7 @@ static void prof_report(void) {
 static unsigned pic_c[3], pic_d[3], pic_f[3]; static dvec3 pic_eye[3], pic_air[3]; static float pic_time[3], pic_part, pic_turn = PIC_TAKES;
 static int pic_a, pic_b = 1, pic_n = 2, pic_done;            /* shown, going over into, being painted */
 static double pic_was = -1.0, pic_anew;
-typedef struct PicSky { vec3 sun; float low, mid; } PicSky;
+typedef struct PicSky { vec3 sun; float low, mid, melt; } PicSky;
 static PicSky pic_sky[3];                                     /* the weather and light each was painted in */
 /* A layer is one skin seen from over or under it: it can be a picture from nearer than
  * towers can, which stand before one another. */
@@ -1111,6 +1116,7 @@ static void far_strip(Renderer *r, const Frame *f, unsigned p, int upto, float a
     if (upto <= pic_done) return;
     glUniform3f(loc(p, "uCamWorld"), (float)pic_eye[k].x, (float)pic_eye[k].y, (float)pic_eye[k].z);
     u2f(p, "uAirOffset", (float)pic_air[k].x, (float)pic_air[k].z); u1f(p, "uTime", pic_time[k]);
+    u4f(p, "uVolH", g_vol_y0, g_vol_h, g_vol_big, pic_sky[k].melt);
     far_hand_over(p, f); u1f(p, "uPass", 3.f); u1f(p, "uFarOn", 1.f); u2f(p, "uPicSize", (float)PIC_W, (float)PIC_H); glUniform1i(loc(p, "uSteps"), 230);
     glBindFramebuffer(GL_FRAMEBUFFER, pic_f[k]); glViewport(0, 0, PIC_W, PIC_H); glEnable(GL_SCISSOR_TEST);
     glScissor(PIC_W / PIC_STRIPS * pic_done, 0, PIC_W / PIC_STRIPS * (upto - pic_done), PIC_H);
@@ -1135,7 +1141,7 @@ static void far_paint(Renderer *r, const Frame *f, unsigned p, vec3 sun) {
     if (part > 0.f) pic_turn += (dt / part - pic_turn) * 0.1f;
     /* Another sky, another place or another hour at a stroke: the pictures are of
      * something that is no longer there. One new one then stands for both. */
-    const Weather *w = f->wx; PicSky now = { sun, g_low.cover, w->mid.cover }, was = pic_sky[pic_b];
+    const Weather *w = f->wx; PicSky now = { sun, g_low.cover, w->mid.cover, g_melt }, was = pic_sky[pic_b];
     dvec3 off = dv3_sub(dv3_sub(f->cam_pos, f->wind_off), dv3_sub(pic_eye[pic_a], pic_air[pic_a]));
     int moved = dv3_dot(off, off) > 6000.0 * 6000.0, changed = v3_dot(sun, was.sun) < 0.978f || fabsf(now.low - was.low) > 0.3f || fabsf(now.mid - was.mid) > 0.3f;
     double since = f->time - pic_anew;
@@ -1150,6 +1156,7 @@ static void far_paint(Renderer *r, const Frame *f, unsigned p, vec3 sun) {
         if (pic_part >= 1.f) { pic_part = 0.f; pic_a = pic_b; pic_b = pic_n; pic_n = pic_a != pic_b ? 3 - pic_a - pic_b : (pic_a + 1) % 3; pic_done = 0; }
     }
     pic_was = f->time;
+    u4f(p, "uVolH", g_vol_y0, g_vol_h, g_vol_big, g_melt);
     glUniform3f(loc(p, "uCamWorld"), (float)f->cam_pos.x, (float)f->cam_pos.y, (float)f->cam_pos.z);
     u2f(p, "uAirOffset", (float)f->wind_off.x, (float)f->wind_off.z); u1f(p, "uTime", f->time);
 }
