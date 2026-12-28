@@ -43,8 +43,7 @@ One frame, in order (`src/render.c`):
    renewed. `--fresh-clouds` does without them, to compare.
 
    The tables are refilled a little in every frame beside the ones in use, and
-   swapped when done. They always hold the clouds full grown: when the weather
-   changes, the shader melts and grows them by a threshold, in every frame.
+   swapped when done. There is a set of them for each of two skies.
 6. **Composite**, bloom, automatic exposure, a filmic curve, the eye's night
    vision, lens effects, grain.
 
@@ -108,10 +107,14 @@ the thrust left over after drag runs out.
 
 `src/weather.c`: 27 scenarios, each a complete description of the sky, the
 clouds, the air, the precipitation and the ground. A shuffled deck deals
-them. A change takes a minute: the sky's parameters blend. Clouds of
-another size or height are never stretched from one into the other: the old
-ones melt away in the first half, the new grow in the second. The ground
-blends by height and land cover between the old terrain and the new (never
+them. A change takes a minute: the sky's parameters blend. The clouds
+do not blend: the new sky comes in behind a front (`front_step`), from ahead of
+the aircraft, and for eighty seconds there are two of them. Each spot belongs to
+one or the other (`front.glsl`), and near the line between them clouds shrink to
+nothing. Over the last forty kilometres the front keeps one pace and carries the
+clouds along nearly as fast, so near ones come and leave rather than grow and
+melt. A change asked for in the middle of one waits until it has gone over. The
+ground blends by height and land cover between the old terrain and the new (never
 their parameters - a feature 500 km from the origin would slide past at
 kilometres a second as its scale changed). The ground never grows to within
 600 m of the aircraft; the autopilot climbs first.

@@ -43,8 +43,8 @@ The 3D engine and the tooling come from
   arctic day, drizzle, golden sea, stormy sunset and the Himalaya. None repeats
   until all have been shown. A change takes a minute: the sky turns and the
   ground reshapes itself under the aircraft - plains rising into ranges, the
-  sea flooding in - while the old clouds melt away where they stand and the
-  new ones grow in their place. Then it holds for five.
+  sea flooding in - and the new clouds come in over the horizon ahead and
+  pass over, carrying the old ones off behind you. Then it holds for five.
 * **The world** is procedural and endless: continents, eroded ridged
   mountains, hills, dunes, rivers, fields, forest, towns that light up at
   night, snow, and sea with sun glitter. The ground is one height function
