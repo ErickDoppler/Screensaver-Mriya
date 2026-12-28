@@ -110,21 +110,24 @@ float gy_thick(float body) { float s = saturate(body); return s * s * (1.9 - 0.9
 float gy_amp(float type) { return mix(0.95, 1.9, smoothstep(0.10, 0.60, type)); }
 uniform sampler3D uVolNA, uVolFA, uVolNB, uVolFB;     // how deep in a head of cloud, near and fine, far and coarse; the old sky's, the new
 uniform vec4 uVolCA, uVolHA, uVolCB, uVolHB;          // their middles; foot, height, metres of a fold
-float vol_density(vec3 air3, float alt, float detail) {
-    vec4 H = gNew ? uVolHB : uVolHA, C = gNew ? uVolCB : uVolCA;
-    float y = (alt - H.x) / H.y;
-    if (y <= 0.0 || y >= 1.0 || gMelt >= 0.999) return 0.0;
-    vec2 a = (air3.xz - C.xy) / 46080.0, b = (air3.xz - C.zw) / 184320.0;
+float vol_density(vec3 air3, float alt, float detail, bool new_) {
+    vec4 H = new_ ? uVolHB : uVolHA, C = new_ ? uVolCB : uVolCA;
+    float y = (alt - H.x) \/ H.y;
+    if (y <= 0.0 || y >= 1.0) return 0.0;
+    vec2 a = (air3.xz - C.xy) \/ 46080.0, b = (air3.xz - C.zw) \/ 184320.0;
     float e = smoothstep(0.42, 0.48, max(abs(a.x), abs(a.y))), body = 0.0;
-    if (e < 1.0) body = gNew ? textureLod(uVolNB, vec3(a + 0.5, y), 0.0).r : textureLod(uVolNA, vec3(a + 0.5, y), 0.0).r;
-    if (e > 0.0) body = mix(body, gNew ? textureLod(uVolFB, vec3(b + 0.5, y), 0.0).r : textureLod(uVolFA, vec3(b + 0.5, y), 0.0).r, e);
-    body -= gMelt * 1.9;                                        // where the front is they shrink to nothing, and grow out of it
+    if (e < 1.0) body = new_ ? textureLod(uVolNB, vec3(a + 0.5, y), 0.0).r : textureLod(uVolNA, vec3(a + 0.5, y), 0.0).r;
+    if (e > 0.0) body = mix(body, new_ ? textureLod(uVolFB, vec3(b + 0.5, y), 0.0).r : textureLod(uVolFA, vec3(b + 0.5, y), 0.0).r, e);
     if (body < -0.72) return 0.0;
-    body += (billow(air3 / H.z + vec3(0.0, -uTime * 0.004, 0.0), folds(H.z, 5.5, mix(3.0, 5.0, detail))) - 0.62) * 2.0;
+    body += (billow(air3 \/ H.z + vec3(0.0, -uTime * 0.004, 0.0), folds(H.z, 5.5, mix(3.0, 5.0, detail))) - 0.62) * 2.0;
     return gy_thick(body) * smoothstep(0.0, 0.05, y) * smoothstep(1.0, 0.90, y);
 }
+\/\/ The heads of one sky, wherever they are: they are not cut at the line.
+float heads_of(vec3 air3, float alt, vec4 l1, float size, float detail, bool new_) {
+    return l1.w > 0.5 ? vol_density(air3, alt, detail, new_) * l1.x * clamp(330.0 \/ size, 0.14, 0.9) : 0.0;
+}
 float layer_density(vec3 air3, float alt, vec4 l0, vec4 l1, float top, float unused_, float detail) {
-    if (l1.w > 0.5) return vol_density(air3, alt, detail) * l1.x * clamp(330.0 / (gNew ? uVolHB.z : uVolHA.z), 0.14, 0.9);
+    if (l1.w > 0.5) return 0.0;                 // it stands in heads: see heads_of
     float H = l0.y - l0.x, u = (alt - l0.x) / H;
     if (top < 0.03 || u < 0.0 || u > 1.5) return 0.0;
     float big = gy_big(l0, l1), amp = gy_amp(l0.w) * mix(0.45, 1.0, smoothstep(0.06, 0.40, top)), body = min((top - u) * H / big, 1.1);
@@ -147,6 +150,8 @@ float cloud_density(vec3 prel, float detail, out float hfrac) {
       if (uLow1.w < 0.5 && side > 0.0 && alt > uLow0.x && alt < uLow0.y * 1.3) air += gy_bulge(air3, big) * side * smoothstep(0.0, 0.12, (alt - uLow0.x) / (uLow0.y - uLow0.x)); }
     vec4 w = weather_at(air);
     float d = layer_density(air3, alt, uLow0, uLow1, w.r, w.g, detail);
+    d += heads_of(air3, alt, uLow1A, uVolHA.z, detail, false);
+    if (uFront.w > 0.0) d += heads_of(air3, alt, uLow1B, uVolHB.z, detail, true);
     if (uMid0.z > 0.0)
         d += layer_density(air3 + vec3(5000.0, 0.0, 3000.0), alt, uMid0, uMid1, w.b, 0.8, detail);
     hfrac = saturate((alt - uLow0.x) / max(uLow0.y - uLow0.x, 1.0));

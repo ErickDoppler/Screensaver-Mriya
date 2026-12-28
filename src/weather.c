@@ -405,44 +405,41 @@ static int same_layer(const CloudLayer *a, const CloudLayer *b) {
 static int same_sky(const Sky *a, const Sky *b) { return same_layer(&a->low, &b->low) && same_layer(&a->mid, &b->mid) && fabsf(a->rain - b->rain) < 0.1f; }
 static void sky_cut(WeatherState *w) { w->sky[0] = sky_of(&w->next); w->front = 0; w->sky_cuts++; }
 
-#define FRONT_SPEED       8000.f      /* metres a second that it carries the clouds along */
-#define FRONT_REACH       112000.f    /* metres off that it comes up, and goes out of sight */
-#define FRONT_CARRIES     84000.0     /* metres it would move the clouds, going at its full pace all the time: near by almost
-                                       * as fast as it goes itself, so that they come and leave rather than grow and melt */
-#define FRONT_TAKES       ((float)(FRONT_CARRIES / FRONT_SPEED))   /* seconds, horizon to horizon */
+#define FRONT_SPEED       8000.0      /* metres a second that the clouds go */
+#define FRONT_REACH       100000.0    /* metres off that the line between the skies starts, and ends */
 static void front_step(WeatherState *w, float dt, dvec3 ac) {
     double mx = ac.x - w->ac_was.x, mz = ac.z - w->ac_was.z, m = sqrt(mx * mx + mz * mz);
     if (m > 1e-3 && m < 5000.0) { w->head_x = mx / m; w->head_z = mz / m; }
     w->ac_was = ac;
     Sky want = sky_of(&w->next);
+    double air_x = ac.x - w->wind_offset_x, air_z = ac.z - w->wind_offset_z;
     if (!w->front && w->passage_dir <= 0 && !same_sky(&want, &w->sky[0])) {
         w->sky[1] = want; w->front = 1;
-        w->front_len = FRONT_TAKES;
-        w->front_t = -1.5f / w->front_len;                        /* a moment to make the clouds in */
+        w->front_t = -1.5f;                                 /* seconds: a moment to make the clouds in */
         /* from ahead, and somewhat aslant */
         double hx = w->head_x, hz = w->head_z; if (hx == 0.0 && hz == 0.0) hz = -1.0;
-        double a = (w->sky_cuts + w->arrived) % 2 ? 0.5 : -0.5;
+        double a = (w->sky_cuts + w->fronts) % 2 ? 0.5 : -0.5;
         w->front_dx = -(hx * cos(a) - hz * sin(a)); w->front_dz = -(hx * sin(a) + hz * cos(a));
+        /* The line between the two skies is fixed in the air, beyond what can be
+         * seen: nothing is ever cut or made where anyone is looking. All that
+         * happens is that the air goes by, fast. */
+        w->front_edge = air_x * w->front_dx + air_z * w->front_dz - FRONT_REACH;
     }
-    int s = 0; float all = 1.f;
+    int s = 0;
     if (w->front) {
-        float dq = dt / w->front_len;          /* one more change asked for meanwhile waits for it */
-        w->front_t += dq;
-        float t = clampf(w->front_t, 0.f, 1.f), u = 2.f * t - 1.f;
-        /* quick where it is far off, at one slow pace over the last forty kilometres either way */
-        double e = FRONT_REACH * (0.46 * u + 0.54 * u * u * u * u * u);
+        w->front_t += dt;                       /* one more change asked for meanwhile waits for it */
         if (w->front_t > 0.f) {
-            double go = FRONT_CARRIES * smoothstepf(1.f, 0.7f, fabsf(u)) * dq;
+            double go = FRONT_SPEED * dt;
             w->wind_offset_x += w->front_dx * go; w->wind_offset_z += w->front_dz * go;
             w->push_x += w->front_dx * go; w->push_z += w->front_dz * go;
+            air_x -= w->front_dx * go; air_z -= w->front_dz * go;
         }
-        w->front_edge = (ac.x - w->wind_offset_x) * w->front_dx + (ac.z - w->wind_offset_z) * w->front_dz + e;
-        s = e > 0.0; all = smoothstepf(0.f, 1.f, (float)fabs(e) / FRONT_HALF);
-        if (w->front_t >= 1.f) { w->sky[0] = w->sky[1]; w->front = 0; w->fronts++; s = 0; all = 1.f; }
+        double e = w->front_edge - (air_x * w->front_dx + air_z * w->front_dz);   /* how far past us the line is */
+        s = e > 0.0;
+        if (e >= FRONT_REACH || w->front_t > 90.f) { w->sky[0] = w->sky[1]; w->front = 0; w->fronts++; s = 0; }
     }
     /* what of it is here, for whoever asks what the aircraft is flying through */
     w->cur.low = w->sky[s].low; w->cur.mid = w->sky[s].mid;
-    w->cur.low.cover *= all; w->cur.mid.cover *= all;
 }
 
 void weather_set(WeatherState *w, int kind) {

@@ -108,12 +108,12 @@ the thrust left over after drag runs out.
 `src/weather.c`: 27 scenarios, each a complete description of the sky, the
 clouds, the air, the precipitation and the ground. A shuffled deck deals
 them. A change takes a minute: the sky's parameters blend. The clouds
-do not blend: the new sky comes in behind a front (`front_step`), from ahead of
-the aircraft, and for some ten seconds there are two of them. Each spot belongs to
-one or the other (`front.glsl`), and near the line between them clouds shrink to
-nothing. Over the last forty kilometres the front keeps one pace and carries the
-clouds along nearly as fast, at 8 km/s, so near ones come and leave rather than grow and
-melt. A change asked for in the middle of one waits until it has gone over. The
+do not blend and do not change shape: the whole air mass goes by at 8 km/s,
+carrying the old clouds off behind the aircraft and bringing the new ones in from
+ahead (`front_step`). The line between the two skies is fixed in the air and
+starts 100 km off, out of sight. A heaped cloud belongs whole to one sky. While
+it lasts the stored picture of far clouds is faded out and everything is marched.
+A change asked for meanwhile waits. The
 ground blends by height and land cover between the old terrain and the new (never
 their parameters - a feature 500 km from the origin would slide past at
 kilometres a second as its scale changed). The ground never grows to within

@@ -46,6 +46,7 @@ uniform vec2 uHandOver;             // from the near clouds to the picture: begi
 #define kNear uHandOver.x
 #define kFar uHandOver.y
 uniform float uFarOn;
+uniform float uPicW;                // how much of the stored picture to use: 0 march it all afresh
 uniform vec2  uPicSize;
 uniform sampler2D uPicA, uPicB, uPicDA, uPicDB;
 uniform vec3  uPicEyeA, uPicEyeB;     // where each was painted from, from here
@@ -172,7 +173,7 @@ void main() {
     bool cirrus_behind = uCamWorld.y < uCirrus.y;
 
     vec2 tr = slab(rd);
-    float t0 = max(tr.x, painting ? kNear : 0.0), t1 = min(min(tr.y, scene_t), painting || uFarOn < 0.5 ? uMaxDist : kFar);
+    float t0 = max(tr.x, painting ? kNear : 0.0), t1 = min(min(tr.y, scene_t), painting || uFarOn < 0.5 || uPicW < 1.0 ? uMaxDist : kFar);
     vec3 S = vec3(0.0);
     float T = 1.0;
     float tw = 0.0, ww = 0.0;
@@ -278,7 +279,7 @@ void main() {
             float rd_ = rain_density(p);
             // the one takes over from the other gradually
             if (painting) { float g = smoothstep(kNear, kFar, t); d *= g; rd_ *= g; }
-            else if (uFarOn > 0.5) { float g = smoothstep(kFar, kNear, t); d *= g; rd_ *= g; }
+            else if (uFarOn > 0.5) { float g = mix(1.0, smoothstep(kFar, kNear, t), uPicW); d *= g; rd_ *= g; }
             if (d > 0.0 || rd_ > 0.0) {
                 float sigma = d * CLOUD_EXT + rd_;
                 vec3 sunL = light_at(p);
@@ -350,7 +351,7 @@ void main() {
         vec2 qa = pic_find(uPicDA, uPicEyeA, rd, DA), qb = pic_find(uPicDB, uPicEyeB, rd, DB);
         vec4 f = mix(pic_soft(uPicA, qa), pic_soft(uPicB, qb), uPicMix);
         float D = mix(DA, DB, uPicMix), seen = scene_t > 1e6 ? 1.0 : smoothstep(D * 0.96, D * 1.04, scene_t);
-        f = mix(vec4(0.0, 0.0, 0.0, 1.0), f, seen);
+        f = mix(vec4(0.0, 0.0, 0.0, 1.0), f, seen * uPicW);
         if (f.a < 0.9995) {
             vec3 aS, aT;
             aerial(vUV, D, aS, aT);

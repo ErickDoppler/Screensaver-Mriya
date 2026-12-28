@@ -57,7 +57,7 @@ typedef struct Weather {
 
 /* What of the weather hangs in the sky and has its place there. */
 typedef struct Sky { CloudLayer low, mid; float rain; } Sky;
-#define FRONT_HALF 26000.f            /* metres from a front's middle to where the sky is all there */
+#define FRONT_HALF 26000.f            /* the line between two skies is ragged, on this measure */
 
 typedef struct WeatherState {
     int     kind;                     /* the scenario showing (or arriving) */
@@ -98,9 +98,9 @@ typedef struct WeatherState {
      * from ahead behind a front, the old are carried off before it. */
     Sky     sky[2];                   /* the one there is, and the one coming in */
     int     front;                    /* there is one */
-    float   front_t, front_len;       /* 0..1 across the sky; seconds it takes */
+    float   front_t;                  /* seconds it has been going */
     double  front_dx, front_dz;       /* which way it goes */
-    double  front_edge;               /* how far along that it has come, air-mass metres */
+    double  front_edge;               /* where the line lies, air-mass metres along that */
     int     fronts;                   /* counts those that have gone over */
     int     sky_cuts;                 /* counts skies changed at a stroke, out of sight */
     double  head_x, head_z;           /* which way the aircraft goes */

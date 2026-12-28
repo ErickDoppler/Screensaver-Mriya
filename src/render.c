@@ -755,6 +755,13 @@ static void vol_head(float x, float z, float y, float r) {
     if (g_nheads == g_cheads) { g_cheads = g_cheads ? g_cheads * 2 : 16384; g_heads = realloc(g_heads, sizeof(Head) * (size_t)g_cheads); }
     g_heads[g_nheads++] = (Head){ x, z, y, r };
 }
+\/* While two skies are about, each cloud is one's or the other's, whole. */
+static int g_side = -1; static double g_cut[3];          \/* which sky's are wanted; the line: way and place */
+static int new_side(double x, double z) {
+    double v = (x * g_cut[0] + z * g_cut[1] - g_cut[2]) \/ FRONT_HALF;
+    v += 0.17 * sin(x * 0.00031 + 2.0 * sin(z * 0.00013)) + 0.17 * sin(z * 0.00027 + 1.7 * sin(x * 0.00017) + 1.3);
+    return v < 0.0;
+}
 /* the clouds of one lattice, L metres to each, in air-mass metres from (cx, cz):
  * `count` rows of it from row `from`; returns how many rows there are */
 static int vol_field(const CloudLayer *l, double cx, double cz, float reach, double L, float cover, float tall_, int salt, float smallest, int from, int count) {
@@ -765,6 +772,7 @@ static int vol_field(const CloudLayer *l, double cx, double cz, float reach, dou
         /* they gather and thin out, and nothing of the lattice is left in where they stand */
         float c = clampf(cover + vol_waves(x, z, 52000.0, 21.f) * (0.12f + 1.6f * cover * (1.f - cover)), 0.f, 1.f);
         double wx = x + vol_waves(x, z, 23000.0, 4.f) * L * 1.1, wz = z + vol_waves(x, z, 19000.0, 9.f) * L * 1.1; x = wx; z = wz;
+        if (g_side >= 0 && new_side(x, z) != g_side) continue;
         float grown = smoothstepf(0.f, 0.35f, c * 1.15f - vol_rand(i, j, salt + 3)); if (grown < 0.12f) continue;
         float own = vol_rand(i, j, salt + 4), R = (float)L * (0.20f + 0.26f * own * own + 0.06f * vol_rand(i, j, salt + 5)) * (0.45f + 0.55f * grown);
         float h = fminf(H * tall_ * (0.45f + 0.55f * vol_rand(i, j, salt + 6)) * (0.5f + 0.5f * grown), R * 3.1f);
@@ -780,8 +788,8 @@ static int vol_field(const CloudLayer *l, double cx, double cz, float reach, dou
 }
 static const char *VOL_V = "layout(location = 0) in vec4 aH; uniform vec4 uV; uniform vec2 uO; out vec2 vP; flat out vec4 vH;\n"   /* uV: 1/half size, slice height, reach in radii, map mode */
 "void main(){ vec2 c = vec2(gl_VertexID & 1, gl_VertexID >> 1) * 2.0 - 1.0; vP = c * uV.z; vH = aH; gl_Position = vec4((aH.xy + uO + c * aH.w * uV.z) * uV.x, 0.0, 1.0); }\n";
-static const char *VOL_F = "in vec2 vP; flat in vec4 vH; uniform vec4 uV; uniform vec2 uW; uniform vec4 uMap; out vec4 o;\n"
-"void main(){ if (uV.w > 0.5) { pick(uMap.xy + gl_FragCoord.xy * uMap.w); if (gNew != (uMap.z > 0.5)) discard; float d = dot(vP, vP); if (d > uV.z * uV.z) discard; o = vec4((vH.z + vH.w * 1.15 * 1.72) * uW.x, 0.0, 0.0, uW.y * (1.0 - gMelt) * smoothstep(1.15, 0.6, sqrt(d)) * smoothstep(0.12, 0.35, vH.z * uW.x)); return; }\n"
+static const char *VOL_F = "in vec2 vP; flat in vec4 vH; uniform vec4 uV; uniform vec2 uW; out vec4 o;\n"
+"void main(){ if (uV.w > 0.5) { float d = dot(vP, vP); if (d > uV.z * uV.z) discard; o = vec4((vH.z + vH.w * 1.15 * 1.72) * uW.x, 0.0, 0.0, uW.y * smoothstep(1.15, 0.6, sqrt(d)) * smoothstep(0.12, 0.35, vH.z * uW.x)); return; }\n"
 " float y = (uV.y - vH.z) / (vH.w * 1.15); o = vec4(1.0 - sqrt(dot(vP, vP) + y * y)); }\n";
 static unsigned vol_table(void) {
     unsigned t; glActiveTexture(GL_TEXTURE9); glGenTextures(1, &t); glBindTexture(GL_TEXTURE_3D, t);
@@ -797,12 +805,13 @@ static int same_clouds(const CloudLayer *a, const CloudLayer *b) {        /* the
  * change places with them when they are done: all at once they would stop the
  * picture for a fifth of a second each time the aircraft had flown six
  * kilometres, and in every frame while the weather changes. */
-typedef struct VolJob { int on, set, level, both, row, slice; CloudLayer l; double cx[2], cz[2]; } VolJob;
+typedef struct VolJob { int on, side; double cut[3]; int set, level, both, row, slice; CloudLayer l; double cx[2], cz[2]; } VolJob;
 static VolJob g_job;
 #define VOL_ROWS 40                 /* a level's rows are thrown in so many goes, */
 #define VOL_SLICES 2                /* and its table filled so many slices at a go */
 static void vol_step(Renderer *r) {
     VolJob *j = &g_job; int i = j->level; const CloudLayer *l = &j->l; float H = l->top - l->base, L = l->scale_km * 1600.f, half = VOL_SIZE[i] * 0.5f, tex_ = VOL_SIZE[i] / VOL_N;
+    g_side = j->side; memcpy(g_cut, j->cut, sizeof g_cut);
     if (j->row < VOL_ROWS) {
         if (!j->row) g_nheads = 0;
         /* the far heads go on the weather map as well, whose texels are finer, and which drifts from their middle */
@@ -838,7 +847,7 @@ static int g_sets_moved;             /* the new sky has become the only one */
 static void vol_update(Renderer *r, const Frame *f) {
     const WeatherState *ws = f->ws;
     if (!g_vol_p) {
-        const char *vs[] = { shader_common_glsl, VOL_V }, *fs[] = { shader_common_glsl, shader_front_glsl, VOL_F }; g_vol_p = render_program(vs, 2, fs, 3, "vol");
+        const char *vs[] = { shader_common_glsl, VOL_V }, *fs[] = { shader_common_glsl, VOL_F }; g_vol_p = render_program(vs, 2, fs, 2, "vol");
         /* the tables are there even when nothing fills them: a sampler must not be left hanging */
         for (int i = 0; i < 2; ++i) { g_set[i].tex[0] = vol_table(); g_set[i].tex[1] = vol_table(); glGenBuffers(1, &g_set[i].far_vbo); g_vol_next[i] = vol_table(); }
         glGenFramebuffers(1, &g_vol_f); glGenBuffers(1, &g_vol_vbo); glGenBuffers(1, &g_vol_far_next); glGenVertexArrays(1, &g_vol_vao);
@@ -854,7 +863,7 @@ static void vol_update(Renderer *r, const Frame *f) {
     }
     double at[2] = { f->cam_pos.x - ws->wind_offset_x, f->cam_pos.z - ws->wind_offset_z }, c[2][2];
     /* going fast they are made for where the eye will be by the time they are done */
-    double lead = 0.9 * smoothstepf(1000.f, 3000.f, v3_len(g_air_v)), to[2] = { at[0] + g_air_v.x * lead, at[1] + g_air_v.z * lead };
+    double lead = 1.2 * smoothstepf(1000.f, 3000.f, v3_len(g_air_v)), to[2] = { at[0] + g_air_v.x * lead, at[1] + g_air_v.z * lead };
     for (int i = 0; i < 2; ++i) for (int a = 0; a < 2; ++a) { double step = VOL_SIZE[1] / 32.0; c[i][a] = floor(to[a] / step + 0.5) * step; }
     int at_once = 0;
     for (int i = 0; i < 2; ++i) {
@@ -867,17 +876,24 @@ static void vol_update(Renderer *r, const Frame *f) {
     if (at_once && g_job.on && g_job.set) g_job.on = 0;
     for (int turn = r->frame_index <= 1 ? 0 : 1; turn < 2; ++turn) {      /* begun in the middle of a change: both skies at once */
     if (r->frame_index <= 1) at_once = 1;
-    /* the one that is missing first, then whichever the eye has left behind */
-    for (int go = 0; go < 2 && !g_job.on; ++go) for (int i = 0; i < 2 && !g_job.on; ++i) {
-        CloudSet *q = &g_set[i];
-        if (!on[i] || (go == 0 ? q->have : !q->have || (c[1][0] == q->cx[1] && c[1][1] == q->cz[1]))) continue;
-        memset(&g_job, 0, sizeof g_job); g_job.on = g_job.both = 1; g_job.set = i; g_job.l = want[i];
-        for (int k = 0; k < 2; ++k) { g_job.cx[k] = c[k][0]; g_job.cz[k] = c[k][1]; }
+    \/* the one that is missing first, then whichever the eye has left furthest behind *\/
+    if (!g_job.on) {
+        int pick_ = -1; double most = 0.0;
+        for (int i = 0; i < 2; ++i) {
+            CloudSet *q = &g_set[i]; if (!on[i]) continue;
+            double lag = !q->have ? 1e12 : fabs(c[1][0] - q->cx[1]) + fabs(c[1][1] - q->cz[1]);
+            if (lag > most) { most = lag; pick_ = i; }
+        }
+        if (pick_ >= 0) {
+            memset(&g_job, 0, sizeof g_job); g_job.on = g_job.both = 1; g_job.set = pick_; g_job.l = want[pick_];
+            g_job.side = ws->front ? pick_ : -1; g_job.cut[0] = ws->front_dx; g_job.cut[1] = ws->front_dz; g_job.cut[2] = ws->front_edge;
+            for (int k = 0; k < 2; ++k) { g_job.cx[k] = c[k][0]; g_job.cz[k] = c[k][1]; }
+        }
     }
     if (g_job.on) {
         /* done well before the next one is wanted */
         float v = v3_len(g_air_v), within = fminf(g_set[g_job.set].have ? (ws->front ? 2.5f : 5.f) : 1.2f, 4500.f / fmaxf(v, 1.f)); int steps = 2 * (VOL_ROWS + VOL_Y / VOL_SLICES), n = (int)ceilf(steps * fminf(g_air_dt, 0.1f) / within);
-        if (at_once) n = steps; else if (n > 12) n = 12;
+        if (at_once) n = steps; else if (n > (ws->front ? 20 : 12)) n = ws->front ? 20 : 12;
         while (n-- > 0 && g_job.on) vol_step(r);
     }
     }
@@ -887,7 +903,7 @@ static void vol_update(Renderer *r, const Frame *f) {
 static void vol_splat(Renderer *r, const Frame *f, float mx, float mz) {
     for (int i = 0; i < 2; ++i) {
         const CloudSet *q = &g_set[i]; if (!q->on || !q->have || !q->nfar) continue;
-        glUseProgram(g_vol_p); glBindVertexArray(g_vol_vao); glBindBuffer(GL_ARRAY_BUFFER, q->far_vbo); glEnable(GL_BLEND); glBlendEquation(GL_MAX); set_front(g_vol_p, f->ws, 0.f); u4f(g_vol_p, "uMap", mx - WEATHER_SIZE * 0.5f, mz - WEATHER_SIZE * 0.5f, i ? 1.f : 0.f, WEATHER_SIZE / WEATHER_N);
+        glUseProgram(g_vol_p); glBindVertexArray(g_vol_vao); glBindBuffer(GL_ARRAY_BUFFER, q->far_vbo); glEnable(GL_BLEND); glBlendEquation(GL_MAX);
         glEnableVertexAttribArray(0); glVertexAttribDivisor(0, 1); glVertexAttribPointer(0, 4, GL_FLOAT, GL_FALSE, 16, (void *)0); u2f(g_vol_p, "uO", (float)(q->cx[1] - mx), (float)(q->cz[1] - mz));
         u4f(g_vol_p, "uV", 2.f / WEATHER_SIZE, 0.f, 1.8f, 1.f); u2f(g_vol_p, "uW", 1.f / (q->low.top - q->low.base), f->ws->sky[i].rain); glDrawArraysInstanced(GL_TRIANGLE_STRIP, 0, 4, q->nfar);
         glDisable(GL_BLEND); glBlendEquation(GL_FUNC_ADD); glBindVertexArray(r->vao);
@@ -1048,7 +1064,7 @@ static void sky_key(float *k, const WeatherState *ws) {
         for (int a = 0; a < 2; ++a) { *k++ = l[a]->base + l[a]->top * 1.37f; *k++ = l[a]->cover; *k++ = l[a]->type; *k++ = l[a]->scale_km; *k++ = l[a]->density; }
         *k++ = ws->sky[i].rain; *k++ = (float)(g_set[i].on && g_set[i].have ? g_set[i].serial & 0xffff : -1);
     }
-    if (ws->front) *k++ = (float)floor(ws->front_edge / 150.0);
+    if (ws->front) *k++ = (float)floor(ws->front_edge / 150.0);    /* a new front, a new line */
 }
 static const char *OCC_BUILD =
 "#define OCC_K 6\n#define OCC_O (-0.5)\n"
@@ -1061,7 +1077,9 @@ static const char *OCC_BUILD =
 "  vec2 air = uWMCenter + (c + (vec2(x, y) + OCC_O) * 0.25 - 256.0) * tx; pick(air); vec4 w = weather_at(air);\n"
 "  if (w.a > 0.0 && uRain > 0.0) r.xy = max(r.xy, vec2(2e4, uLow0.x + 200.0));\n"
 "  if (uLow1.w < 0.5 && x == 0 && y == 0) { float sd = gy_side(uLow0, gy_big(uLow0, uLow1)); if (sd > 0.0) for (int j = -4; j <= 4; ++j) for (int i = -4; i <= 4; ++i) w = max(w, weather_at(uWMCenter + (c + 0.5 - 256.0) * tx + vec2(i, j) * (sd + tx) * 0.25)); }\n"
-"  if (uLow1.w > 0.5) { if (w.r > 0.0) r.xy = max(r.xy, vec2(-uLow0.x, uLow0.x + w.r * (uLow0.y - uLow0.x) + 60.0)); } else if (w.r >= 0.03) { float H = uLow0.y - uLow0.x, g = gy_big(uLow0, uLow1); r.xy = max(r.xy, vec2(-uLow0.x, uLow0.x + w.r * H + 0.36 * gy_amp(uLow0.w) * g + 10.0)); }\n"
+"  if (w.r > 0.0 && uLow1A.w > 0.5) r.xy = max(r.xy, vec2(-uLow0A.x, uLow0A.x + w.r * (uLow0A.y - uLow0A.x) + 60.0));\n"
+"  if (w.r > 0.0 && uFront.w > 0.0 && uLow1B.w > 0.5) r.xy = max(r.xy, vec2(-uLow0B.x, uLow0B.x + w.r * (uLow0B.y - uLow0B.x) + 60.0));\n"
+"  if (uLow1.w < 0.5 && w.r >= 0.03) { float H = uLow0.y - uLow0.x, g = gy_big(uLow0, uLow1); r.xy = max(r.xy, vec2(-uLow0.x, uLow0.x + w.r * H + 0.36 * gy_amp(uLow0.w) * g + 10.0)); }\n"
 "  if (uMid0.z > 0.0 && w.b >= 0.03) { float H = uMid0.y - uMid0.x, g = gy_big(uMid0, uMid1); r.zw = max(r.zw, vec2(-uMid0.x, uMid0.x + w.b * H + 0.36 * gy_amp(uMid0.w) * g + 10.0)); }\n"
 " } o = r; }\n";
 static const char *OCC_DIL =
@@ -1141,6 +1159,7 @@ static void prof_report(void) {
 static unsigned pic_c[3], pic_d[3], pic_f[3]; static dvec3 pic_eye[3], pic_air[3]; static float pic_time[3], pic_part, pic_turn = PIC_TAKES;
 static int pic_a, pic_b = 1, pic_n = 2, pic_done;            /* shown, going over into, being painted */
 static double pic_was = -1.0, pic_anew;
+static float g_picw = 1.f; static int pic_wait;     /* how much of it is used; pictures to paint before it is used again */
 typedef struct PicSky { vec3 sun; int cuts; } PicSky;
 static float pic_front[4];                                    /* where the front will be when the one being painted is shown */
 static PicSky pic_sky[3];                                     /* the weather and light each was painted in */
@@ -1180,6 +1199,11 @@ static void far_paint(Renderer *r, const Frame *f, unsigned p, vec3 sun) {
         pic_f[k] = make_fbo(pic_c[k], pic_d[k]);
     }
     far_unbind(p);
+    float since_ = pic_was < 0.0 ? 0.f : clampf((float)(f->time - pic_was), 0.f, 0.1f);
+    if (f->ws->front) {                  /* no picture can keep up: everything is marched afresh */
+        g_picw = pic_was < 0.0 ? 0.f : fmaxf(g_picw - since_ / 1.2f, 0.f); pic_wait = 2; pic_done = 0; pic_part = 0.f;
+        if (g_picw <= 0.f) { pic_was = f->time; return; }
+    } else if (!pic_wait) g_picw = fminf(g_picw + since_ / 1.2f, 1.f);
     /* how much of a picture to paint now: a turn takes PIC_TAKES, longer when the
      * frames are slow, but never so long that the eye strays from it */
     float dt = pic_was < 0.0 ? 0.f : fmaxf((float)(f->time - pic_was), 0.f);
@@ -1191,15 +1215,15 @@ static void far_paint(Renderer *r, const Frame *f, unsigned p, vec3 sun) {
     dvec3 off = dv3_sub(dv3_sub(f->cam_pos, f->wind_off), dv3_sub(pic_eye[pic_a], pic_air[pic_a]));
     int moved = dv3_dot(off, off) > (6000.0 + 1.5 * pic_turn * v3_len(g_air_v)) * (6000.0 + 1.5 * pic_turn * v3_len(g_air_v)), changed = v3_dot(sun, was.sun) < 0.978f || now.cuts != was.cuts;
     double since = f->time - pic_anew;
-    if (pic_was < 0.0 || since < 0.0 || (moved && since > 0.4) || (changed && since > 1.5)) {
+    if (!pic_wait && !f->ws->front && (pic_was < 0.0 || since < 0.0 || (moved && since > 0.4) || (changed && since > 1.5))) {
         /* all of it at once, in pieces the driver will not lose patience with */
         pic_done = 0;
         for (int s = 16; s <= PIC_STRIPS; s += 16) { far_strip(r, f, p, s, 0.75f * pic_turn, now); glFinish(); }
         int k = pic_n; pic_a = pic_b = k; pic_n = (k + 1) % 3; pic_done = 0; pic_part = 0.f; pic_anew = f->time;
-    } else {
+    } else if (!f->ws->front) {
         pic_part += part;
         far_strip(r, f, p, (int)ceilf(PIC_STRIPS * fminf(pic_part, 1.f)), 2.f * pic_turn, now);
-        if (pic_part >= 1.f) { pic_part = 0.f; pic_a = pic_b; pic_b = pic_n; pic_n = pic_a != pic_b ? 3 - pic_a - pic_b : (pic_a + 1) % 3; pic_done = 0; }
+        if (pic_part >= 1.f) { if (pic_wait && !f->ws->front) --pic_wait; pic_part = 0.f; pic_a = pic_b; pic_b = pic_n; pic_n = pic_a != pic_b ? 3 - pic_a - pic_b : (pic_a + 1) % 3; pic_done = 0; }
     }
     pic_was = f->time;
     { float o[4]; front_at(f->ws, 0.f, o); u4f(p, "uFront", o[0], o[1], o[2], o[3]); }
@@ -1211,7 +1235,7 @@ static void far_bind(unsigned p, const Frame *f) {
     far_hand_over(p, f);
     int a = pic_a, b = pic_b; dvec3 here = dv3_sub(f->cam_pos, f->wind_off), ea = dv3_sub(dv3_sub(pic_eye[a], pic_air[a]), here), eb = dv3_sub(dv3_sub(pic_eye[b], pic_air[b]), here);
     tex(p, "uPicA", 16, GL_TEXTURE_2D, pic_c[a]); tex(p, "uPicB", 17, GL_TEXTURE_2D, pic_c[b]); tex(p, "uPicDA", 18, GL_TEXTURE_2D, pic_d[a]); tex(p, "uPicDB", 19, GL_TEXTURE_2D, pic_d[b]);
-    glUniform3f(loc(p, "uPicEyeA"), (float)ea.x, (float)ea.y, (float)ea.z); glUniform3f(loc(p, "uPicEyeB"), (float)eb.x, (float)eb.y, (float)eb.z); u1f(p, "uPicMix", pic_part); u1f(p, "uFarOn", 1.f); u2f(p, "uPicSize", (float)PIC_W, (float)PIC_H);
+    glUniform3f(loc(p, "uPicEyeA"), (float)ea.x, (float)ea.y, (float)ea.z); glUniform3f(loc(p, "uPicEyeB"), (float)eb.x, (float)eb.y, (float)eb.z); u1f(p, "uPicMix", pic_part); u1f(p, "uFarOn", g_picw > 0.f ? 1.f : 0.f); u1f(p, "uPicW", g_picw); u2f(p, "uPicSize", (float)PIC_W, (float)PIC_H);
 }
 /* How fast the eye goes through the air: measured, since time itself may be
  * running faster than the aircraft's own speed says. */
@@ -1687,6 +1711,8 @@ void render_frame(Renderer *r, const Frame *f) {
         int ey = r->eye;
         int out = r->hist_idx[ey] ^ 1;
         dvec3 dcam = dv3_sub(f->cam_pos, r->prev_cam[ey]);
+        static dvec3 prev_air[2]; dvec3 dair = dv3_sub(f->wind_off, prev_air[ey]); prev_air[ey] = f->wind_off;
+        if (dv3_dot(dair, dair) > 3000.0 * 3000.0) dair = dv3(0.0, 0.0, 0.0);
         /* a cut, a jump or a new window: nothing in the history is usable */
         int valid = r->hist_valid[ey] && dv3_dot(dcam, dcam) < 400.0 * 400.0 && f->fade < 0.5 &&
                     v3_dot(r->prev_basis[ey].z, f->cam_basis.z) > 0.7;
@@ -1704,7 +1730,7 @@ void render_frame(Renderer *r, const Frame *f) {
         um3(p, "uPrevBasis", r->prev_basis[ey]);
         u2f(p, "uPrevTanLo", r->prev_tan_l[ey], r->prev_tan_d[ey]);
         u2f(p, "uPrevTanHi", r->prev_tan_r[ey], r->prev_tan_u[ey]);
-        u3f(p, "uCamDelta", (float)dcam.x, (float)dcam.y, (float)dcam.z);
+        u3f(p, "uCamDelta", (float)(dcam.x - dair.x), (float)dcam.y, (float)(dcam.z - dair.z));      /* as the clouds see it: the air has gone by too */
         u1f(p, "uBlend", valid ? (g_quality_vr ? 0.93f : 0.88f) : 0.f);
         u2f(p, "uRes", (float)r->cw, (float)r->ch);
         draw_fullscreen();
