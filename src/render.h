@@ -77,11 +77,12 @@ typedef struct Frame {
 } Frame;
 
 #define MR_EYES 2
+extern int g_render_profile;     /* --profile: log what each pass costs */
 
 typedef struct Renderer {
     /* programs */
     unsigned p_trans, p_multi, p_skyview, p_aerial, p_noise, p_weather, p_cshadow,
-             p_probe, p_sky, p_terrain, p_aircraft, p_shadow, p_clouds, p_composite,
+             p_probe, p_sky, p_aircraft, p_shadow, p_clouds, p_composite,
              p_precip, p_bolt, p_lights, p_lum, p_adapt, p_bright, p_blur, p_blit, p_final, p_present, p_resolve, p_trail, p_cloudtaa, p_panel;
     unsigned vao;              /* empty, for fullscreen passes and generated geometry */
     /* the atmosphere */
@@ -90,7 +91,7 @@ typedef struct Renderer {
     float    atmo_key[8];      /* what the transmittance LUT was built for */
     float    atmo_t;           /* when: while the air changes, rebuilt twice a second */
     /* clouds */
-    unsigned t_noise_base, t_noise_detail;
+    unsigned t_noise_base;
     unsigned t_weather, f_weather, t_cshadow, f_cshadow, t_probe, f_probe;
     unsigned t_clouds, t_cdepth, f_clouds;
     /* The clouds are gathered over frames, and each eye gathers its own: one

@@ -54,9 +54,6 @@ vec4 weather_at(vec2 air) {
 // every texel boundary shears the cloud field into facets a few hundred
 // metres across - the stair-stepping on a tower's flank.
 float cn2(vec2 p) {
-#ifdef X_CN
-    return textureLod(uWeatherMap, p * 0.01, 0.0).r;
-#endif
     vec2 i = floor(p), f = p - i;
     vec2 u = f * f * f * (f * (f * 6.0 - 15.0) + 10.0);
     float a = hash2i(ivec2(i)), b = hash2i(ivec2(i) + ivec2(1, 0));
@@ -74,7 +71,6 @@ float height_profile(float h, float type) {
     return mix(mix(stratus, cumulus, a), cb, b);
 }
 
-#ifdef X_GY
 // --- clouds as The Graveyard builds them -------------------------------------
 // The map says how high the heads reach; the ridges of the noise, folded up into
 // heaps, make cloud of them. (After The Graveyard, Copyright (c) 2026 Andrii
@@ -90,9 +86,6 @@ float folds(float widest, float most, float otherwise) {
     return clamp(1.0 + log(widest / gSmall) * 1.3745, 0.0, most);      // each is 2.07 times finer than the last
 }
 float billow(vec3 p, float fine) {
-#ifdef X_NOB
-    return 0.5;
-#endif
     if (fine <= 0.0) return 0.5;                                           // what they come to on the whole
     // bent by a wave over a wave, and turned aslant each time: no lattice left to see
     // (gently: bent harder than this the folds are drawn out into hairs)
@@ -115,10 +108,7 @@ vec2 gy_bulge(vec3 air3, float big) {
     return clamp((vec2(dice(q), dice(q + 23.7)) - 0.5) * 1.45 + (vec2(dice(z), dice(z + 31.1)) - 0.5) * 0.7, -1.0, 1.0);
 }
 // From the edge in, thin at first: a cloud has no skin. `body` is how deep in it is.
-#ifndef X_SOFT
-#define X_SOFT 1.45
-#endif
-float gy_thick(float body) { float s = saturate(body * X_SOFT); return s * s * (1.9 - 0.9 * s); }
+float gy_thick(float body) { float s = saturate(body); return s * s * (1.9 - 0.9 * s); }
 float gy_amp(float type) { return mix(0.95, 1.9, smoothstep(0.10, 0.60, type)); }
 uniform sampler3D uVolN, uVolF;     // how deep in a head of cloud, near and fine, far and coarse
 uniform vec4 uVolC, uVolH;          // their middles; foot, height, metres of a fold
@@ -146,98 +136,14 @@ float layer_density(vec3 air3, float alt, vec4 l0, vec4 l1, float top, float unu
     float d = gy_thick(body) * smoothstep(0.0, 0.08, u) * smoothstep(0.03, 0.20, top);
     return d * l1.x * clamp(320.0 / big, 0.18, 1.6);
 }
-#else
-// `detail` is how much of the fine erosion to apply, 0 to 1: a hard switch
-// between on and off draws a visible ring round the camera where the tone
-// changes, so it is faded with distance instead.
-float layer_density(vec3 air3, float alt, vec4 l0, vec4 l1, float cover_map,
-                    float height_map, float detail) {
-    float base = l0.x, top = l0.y, type = l0.w;
-    // each cloud reaches its own height: cumulus towers do not end flat
-    // Each cloud reaches its own height - a flat layer included: held to one
-    // level, a deck's top is a dead flat ceiling and the eye reads it at once.
-    float local_top = base + (top - base) * (type < 0.3 ? mix(0.55, 1.05, height_map)
-                                                        : mix(0.35, 1.0, height_map));
-    if (alt < base || alt > local_top || cover_map < 0.01) return 0.0;
-    float h = (alt - base) / max(local_top - base, 1.0);
-    float scale = l1.y * 3000.0;
-    // The noise the shapes come from is a texture that repeats every `scale`
-    // metres, and across a deck tens of kilometres wide that grid of
-    // identical clumps is what the eye picks out. Sliding the lookup about
-    // breaks the grid.
-    //
-    // A flat layer gets it everywhere. Heaped cloud does not: dragging a
-    // tower sideways bends it against the wind and shows as steps down its
-    // flank. It gets the plain lookup, and the drag only in occasional
-    // regions - where a mass of air is rising or sinking, and the cloud in it
-    // is twisted and sheared.
-    // Two drags, and they do different jobs.
-    //
-    // The slow one, over tens of kilometres, every layer gets. It slides the
-    // tile about bodily - whole clouds move together, nothing is sheared, no
-    // tower leans - and that alone is enough to kill the repeat in big
-    // heaped masses.
-    vec2 qs = air3.xz / (scale * 9.0);
-    air3.xz += (vec2(cn2(qs), cn2(qs + 3.1)) - 0.5) * scale * 1.7;
-    //
-    // The quick one makes the swirls. A flat layer gets it everywhere.
-    // Heaped cloud would be bent against the wind by it, so it only comes in
-    // where a mass of air is rising or sinking, and gently.
-    float flatness = 1.0 - smoothstep(0.22, 0.5, type);
-    vec2 q = air3.xz / (scale * 2.4);
-    float region = cn2(q * 0.42 + 11.3);
-    float updraught = smoothstep(0.60, 0.88, region) + smoothstep(0.40, 0.12, region);
-    float amt = mix(min(updraught, 1.0) * 0.45, 1.0, flatness);
-    if (amt > 0.001) {
-        vec2 w2 = vec2(cn2(q), cn2(q + 5.7)) - 0.5;
-        air3.xz += w2 * scale * 1.15 * amt;
-    }
-
-    // anvils: the tops of storms spread out and are blown downwind
-    float anvil = smoothstep(0.62, 0.95, h) * saturate(type * 3.0 - 2.0);
-    air3.xz += uShearDir * h * h * 4000.0 * saturate(type * 2.0 - 1.0);
-    float cover = saturate(cover_map + anvil * 0.45);
-
-    // The vertical is sampled finer than the horizontal: a shallow layer
-    // spans only a fraction of a noise cell, so its top comes out as a smooth
-    // height field - gravel seen from above - instead of billowing.
-    vec4 n = noise_base(vec3(air3.x, air3.y * 1.7, air3.z) / scale, vec3(1.0, 1.7, 1.0) / scale);
-    float lowfreq = n.g * 0.625 + n.b * 0.25 + n.a * 0.125;
-    float shape = saturate(remap(n.r, lowfreq - 1.0, 1.0, 0.0, 1.0));
-    // the tops heave: each cell reaches its own height
-    shape *= height_profile(saturate(h * (1.0 + (0.55 - n.g) * 0.7)), type);
-    // coverage cuts the field where it is thin; once, not twice, or a 40%
-    // sky erodes to nothing
-    shape = saturate(remap(shape, 1.0 - cover, 1.0, 0.0, 1.0));
-    if (shape <= 0.0) return 0.0;
-    if (detail > 0.001) {
-        // The detail texture is its own tile, a tenth of the shape's, so it
-        // repeats every few hundred metres: close to, that grid is plain to
-        // see as a corduroy across the cloud. It gets its own drag, over a
-        // few kilometres, which breaks it without smearing anything.
-        vec3 dp = air3 / (scale * 0.11) + vec3(0.0, uTime * 0.004, 0.0);
-        vec2 dq = air3.xz / (scale * 0.55);
-        dp.xz += (vec2(cn2(dq), cn2(dq + 9.3)) - 0.5) * 1.1;
-        vec3 dn = noise_detail(dp, vec3(1.0 / (scale * 0.11)));
-        float dfbm = dn.r * 0.625 + dn.g * 0.25 + dn.b * 0.125;
-        // wispy underneath, cauliflower on top
-        float mod_ = mix(dfbm, 1.0 - dfbm, saturate(h * 6.0));
-        shape = saturate(remap(shape, mod_ * l1.z * 1.2 * detail, 1.0, 0.0, 1.0));
-    }
-    return shape * l1.x * 2.2;
-}
-
-#endif
 // Density at a camera-relative point. `detail` 0 is the cheap version the
 // light march uses; between 0 and 1 the fine erosion fades in.
 float cloud_density(vec3 prel, float detail, out float hfrac) {
     float alt = altitude_of(prel);
     vec2 air = uCamWorld.xz + prel.xz - uAirOffset;
     vec3 air3 = vec3(air.x, alt, air.y);
-#ifdef X_GY
     { float big = gy_big(uLow0, uLow1), side = gy_side(uLow0, big);
       if (uLow1.w < 0.5 && side > 0.0 && alt > uLow0.x && alt < uLow0.y * 1.3) air += gy_bulge(air3, big) * side * smoothstep(0.0, 0.12, (alt - uLow0.x) / (uLow0.y - uLow0.x)); }
-#endif
     vec4 w = weather_at(air);
     float d = layer_density(air3, alt, uLow0, uLow1, w.r, w.g, detail);
     if (uMid0.z > 0.0)

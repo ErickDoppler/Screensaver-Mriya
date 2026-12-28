@@ -51,6 +51,7 @@ const char *terrain_biome_name(int biome);
  * centred on the camera and snapped to their own grid so the vertices never
  * slide over the ground as the aircraft moves. */
 #define TERRAIN_GRID 128          /* cells along a level's side */
+const float *terrain_lattice(void);   /* 1024 x 1024 random values, shared with the shaders */
 #define TERRAIN_MAX_LEVELS 14
 
 typedef struct TerrainLevel {

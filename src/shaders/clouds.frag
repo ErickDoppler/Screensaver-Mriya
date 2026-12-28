@@ -19,15 +19,9 @@ uniform vec2  uFullRes;         // size of the distance texture
 uniform float uFrame;
 uniform int   uSteps;
 uniform float uSkip;
-#ifdef X_LOOSE
 #define X_DT 0.10
 #define X_DC 0.20
 #define X_DD 1.7
-#else
-#define X_DT 0.06
-#define X_DC 0.10
-#define X_DD 1.35
-#endif
 uniform float uPass;            // 0 every pixel; 1 one ray for four; 2 those blended, edges marched
 uniform sampler2D uLowC, uLowD;
 uniform sampler2D uOcc;
@@ -115,24 +109,15 @@ vec2 slab(vec3 rd) {
 }
 
 float light_march(vec3 p, vec3 L) {
-#ifdef X_LM
-    return 1.0;
-#endif
-#ifdef X_GY
     float was = gSmall;
-#endif
     float od = 0.0, t = 0.0, dt = 40.0, hf;
     for (int i = 0; i < 6; ++i) {
-#if defined(X_GY) && !defined(X_FULL)
         gSmall = i < 3 ? max(was, dt * 1.5) : 0.0;     // far through the cloud only its body counts
-#endif
         od += cloud_density(p + L * (t + dt * 0.5), 0.0, hf) * dt;
         t += dt;
         dt *= 1.9;
     }
-#ifdef X_GY
     gSmall = was;
-#endif
     return od * CLOUD_EXT;
 }
 
@@ -227,12 +212,6 @@ void main() {
             vec2 lp = gl_FragCoord.xy * 0.5;
             frag = textureLod(uLowC, lp / vec2(lm + 1), 0.0);
             fragDepth = vec4(empty ? min(scene_t, 1e6) : textureLod(uLowD, lp / vec2(lm + 1), 0.0).r, 0.0, 0.0, 1.0);
-#ifdef X_SHOW
-            frag = vec4(0.0, 0.3 * (1.0 - frag.a), 0.0, frag.a);
-#endif
-#ifdef X_STAT
-            frag = vec4(0.0);
-#endif
             return;
         }
     }
@@ -263,9 +242,6 @@ void main() {
                 if (any(lessThan(g, vec2(0.0))) || any(greaterThanEqual(g, vec2(512.0)))) break;
                 float as = altitude_of(rd * s);
                 bool leapt = false;
-#ifdef X_L0
-                lvl = 0;
-#endif
                 for (int m = lvl; m >= 0; --m) {
                     float cs = float(1 << m);
                     vec2 cell = floor(g / cs);
@@ -275,45 +251,25 @@ void main() {
                     float lo = min(as, ae) - 12.0 - dl * dl / (8.0 * EARTH_R), hi = max(as, ae) + 12.0;
                     vec4 oc = texelFetch(uOcc, ivec2(cell), m);
                     if ((hi >= -oc.x && lo <= oc.y) || (hi >= -oc.z && lo <= oc.w)) continue;
-#ifdef X_NOLEAP
-                    lvl = min(m + 1, 6); break;
-#endif
                     float n = max(ceil(log((te + C) / (s + C)) / lk - 0.001), 1.0);
-#ifdef X_ONE
-                    n = 1.0;
-#endif
                     i += int(n);
-#ifdef X_EXACT
-                    for (int j = 0; j < int(n); ++j) t += (t + C) * k;
-#else
                     t = (t + C) * exp(n * lk) - C;
-#endif
-#ifdef X_MISS
-                    { float t9 = t, hq; for (int j = 0; j < int(n); ++j) { t9 = (t9 + C) / (1.0 + k) - C; if (cloud_density(rd * (t9 + (t9 + C) * k * 0.5), 0.0, hq) > 0.0) { xs.x += 1.0; float s9 = t9 + (t9 + C) * k * 0.5, a9 = altitude_of(rd * s9); vec2 g9 = g0 + gdir * s9; vec4 o9 = texelFetch(uOcc, ivec2(floor(g9)), 0); if ((a9 >= -o9.x && a9 <= o9.y) || (a9 >= -o9.z && a9 <= o9.w)) xs.y += 1.0; if (o9.y < -1e4) xs.w += 1.0; } } xs.z += n; }
-#endif
                     lvl = min(m + 1, 6);
                     leapt = true;
                     break;
                 }
-#ifdef X_CHECK
-                leapt = false;
-#endif
                 if (leapt) { continue; }
                 lvl = 1;
             }
             vec3 p = rd * (t + dt * 0.5);
             float hf;
-#ifndef X_HWLOD
             { float sc = t + dt * 0.5 + C;
               gLod = 0.0;
               gDx = (rd + nx.xyz) * (sc * exp(nx.w + float(i) * nk.x) - C) - p;
               gDy = (rd + ny.xyz) * (sc * exp(ny.w + float(i) * nk.y) - C) - p; }
-#endif
             // the fine detail fades out with distance rather than stopping
             // at a line, which would ring the camera in a change of tone
-#if defined(X_GY) && !defined(X_FULL)
             gSmall = max(t * 0.008, 6.0);              // eight pixels of a 1200-line screen
-#endif
             float d = cloud_density(p, smoothstep(70000.0, 10000.0, t), hf);
             // and the deck itself thins away over the last quarter of the
             // march: stopping at the limit leaves its far edge as a hard
@@ -323,29 +279,16 @@ void main() {
             // the one takes over from the other gradually
             if (painting) { float g = smoothstep(kNear, kFar, t); d *= g; rd_ *= g; }
             else if (uFarOn > 0.5) { float g = smoothstep(kFar, kNear, t); d *= g; rd_ *= g; }
-#ifdef X_STAT
-            { vec2 a2 = uCamWorld.xz + p.xz - uAirOffset; vec2 uv2 = (a2 - uWMCenter) / uWMSize + 0.5; vec4 w2 = weather_at(a2); float al = altitude_of(p);
-              float lt = uLow0.x + (uLow0.y - uLow0.x) * (uLow0.w < 0.3 ? mix(0.55, 1.05, w2.g) : mix(0.35, 1.0, w2.g)); float lm = uMid0.x + (uMid0.y - uMid0.x) * (uMid0.w < 0.3 ? 0.95 : 0.87);
-              bool e1 = w2.r >= 0.01 && al >= uLow0.x && al <= lt, e2 = uMid0.z > 0.0 && w2.b >= 0.01 && al >= uMid0.x && al <= lm;
-              xs += vec4(1.0, (e1 || e2) ? 1.0 : 0.0, d > 0.0 ? 1.0 : 0.0, max(abs(uv2.x - 0.5), abs(uv2.y - 0.5)) > 0.5 ? 1.0 : 0.0); }
-#endif
-#ifdef X_COUNT
-            xs.x += 1.0; if (d > 0.0) xs.z += 1.0;
-#endif
             if (d > 0.0 || rd_ > 0.0) {
                 float sigma = d * CLOUD_EXT + rd_;
                 vec3 sunL = light_at(p);
                 vec3 Ls = vec3(0.0);
                 if (d > 0.0) {
-#ifdef X_GY
                     // a point that hardly shows takes its light from the last that did
                     float shows = T * (1.0 - exp(-sigma * dt));
                     owed += shows;
                     if (last_od < 0.0 || owed > 0.07) { last_od = light_march(p, uLightDir); owed = 0.0; }
                     float od = last_od;
-#else
-                    float od = light_march(p, uLightDir);
-#endif
                     // multiple scattering as a few octaves of fainter, wider,
                     // less absorbed single scattering (Wrenninge)
                     float a = 1.0, b = 1.0, c = 1.0, ms = 0.0;
@@ -428,13 +371,4 @@ void main() {
     frag = vec4(S, T);
     // where the cloud is along the ray, for the temporal pass to reproject by
     fragDepth = vec4(ww > 0.0 ? tw / ww : min(scene_t, 1e6), 0.0, 0.0, 1.0);
-#ifdef X_SHOW
-    if (uPass == 2.0) frag.rgb = mix(frag.rgb, vec3(0.5, 0.0, 0.0), 0.7);
-#endif
-#ifdef X_COUNT
-    frag = vec4(xs.x, xs.z, float(guards), 1.0);
-#endif
-#if defined(X_STAT) || defined(X_MISS)
-    frag = vec4(1.0, xs.yzw);
-#endif
 }

@@ -105,7 +105,6 @@ float coverage(vec2 air, float cover, float type, float scale_km, float salt) {
     return c;
 }
 
-#ifdef X_GY
 // --- clouds as The Graveyard builds them -------------------------------------
 // Each cloud is its own: a handful of heads of cloud, one grown out of another,
 // every one thrown with its own dice. What is kept here is how high they reach
@@ -170,14 +169,11 @@ float bodies(vec2 air, float cover, float type, float scale_km, float deep, floa
     }
     return saturate(top);
 }
-#endif
 void main() {
     vec2 air = uWMCenter + (vUV - 0.5) * uWMSize;
-#ifdef X_GY
     float low_ = uLow1.w > 0.5 ? 0.0 : bodies(air, uLow0.z, uLow0.w, uLow1.y, max(uLow0.y - uLow0.x, 1.0), 0.0), mid_ = bodies(air, uMid0.z, uMid0.w, uMid1.y, max(uMid0.y - uMid0.x, 1.0), 7.0);
     frag = vec4(low_, 0.0, mid_, uRain * smoothstep(0.30, 0.62, low_) * (0.8 + 0.2 * waves(air, 5000.0, 3.0)));
     return;
-#endif
     float low = coverage(air, uLow0.z, uLow0.w, uLow1.y, 0.0);
     float mid = coverage(air, uMid0.z, uMid0.w, uMid1.y, 37.0);
     // How tall each cloud grows: cloud by cloud, and over the mesoscale too,
