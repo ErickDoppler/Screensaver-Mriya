@@ -97,8 +97,22 @@ static uint32_t thash(int32_t x, int32_t y, uint32_t seed) {
     h = (h ^ (h >> 13)) * 0xc2b2ae35u;
     return h ^ (h >> 16);
 }
+int g_terrain_oldhash;
+static float g_lattice[1024 * 1024];
+const float *terrain_lattice(void) {
+    static int made;
+    if (!made) {
+        for (int y = 0; y < 1024; ++y) for (int x = 0; x < 1024; ++x)
+            g_lattice[y * 1024 + x] = (float)(thash(x, y, 0x5bd1e995u) >> 8) * (2.f / 16777216.f) - 1.f;
+        made = 1;
+    }
+    return g_lattice;
+}
 static float thval(int32_t x, int32_t y, uint32_t s) {
-    return (float)(thash(x, y, s) >> 8) * (2.f / 16777216.f) - 1.f;
+    if (g_terrain_oldhash) return (float)(thash(x, y, s) >> 8) * (2.f / 16777216.f) - 1.f;
+    uint32_t h = s * 0x9E3779B9u;
+    h ^= h >> 15;
+    return terrain_lattice()[((y + (int)((h >> 10) & 1023u)) & 1023) * 1024 + ((x + (int)(h & 1023u)) & 1023)];
 }
 
 typedef struct { float x, y; } v2;

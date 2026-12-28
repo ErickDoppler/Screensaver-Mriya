@@ -4,6 +4,7 @@
 #undef near
 #undef far
 #include "render.h"
+extern int g_terrain_oldhash; const float *terrain_lattice(void);
 #include "gl_loader.h"
 #include "platform.h"
 #include "camera.h"
@@ -63,7 +64,7 @@ const char *render_failure(void) { return g_fail[0] ? g_fail : NULL; }
 static unsigned compile(GLenum type, const char *const *parts, int n, const char *name) {
     const char *src[16];
     int k = 0;
-    src[k++] = "#version 330 core\n";
+    src[k++] = "#version 330 core\n#extension GL_ARB_texture_gather : enable\n";
     static char xd[512]; { const char *q = strstr(GetCommandLineA(), "--x-def="); xd[0] = 0; if (q) { q += 8; while (*q && *q != 32) { char w[40]; int j = 0; while (*q && *q != 32 && *q != 44 && j < 39) w[j++] = *q++; w[j] = 0; strcat(xd, "#define "); strcat(xd, w); strcat(xd, " 1\n"); if (*q == 44) ++q; } } }
     src[k++] = xd;
     for (int i = 0; i < n && k < 16; ++i) src[k++] = parts[i];
@@ -306,6 +307,7 @@ static void build_shadow(Renderer *r, int size) {
 }
 
 int render_init(Renderer *r, int quality) {
+    g_terrain_oldhash = strstr(GetCommandLineA(), "X_OLDHASH") != NULL;
     memset(r, 0, sizeof *r);
     r->q = render_quality(quality > 0 ? quality : 60);
     plat_log("GL %s / %s / %s", (const char *)glGetString(GL_VENDOR), (const char *)glGetString(GL_RENDERER),
@@ -670,7 +672,10 @@ static void set_clouds(unsigned p, const Frame *f) {
     u2f(p, "uShearDir", -sinf(wd), cosf(wd));
 }
 
+
 static void set_terrain_params(unsigned p, const TerrainParams *t) {
+    { static unsigned lt; if (!lt) { glGenTextures(1, &lt); glBindTexture(GL_TEXTURE_2D, lt); glTexImage2D(GL_TEXTURE_2D, 0, GL_R32F, 1024, 1024, 0, GL_RED, GL_FLOAT, terrain_lattice()); glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST); glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST); }
+      if (!g_terrain_oldhash) tex(p, "uLattice", 15, GL_TEXTURE_2D, lt); }
     u4f(p, "uT0", t->base, t->cont_amp, t->cont_scale_km, t->hill_amp);
     u4f(p, "uT1", t->hill_scale_km, t->mtn_amp, t->mtn_scale_km, t->mtn_mask_lo);
     u4f(p, "uT2", t->mtn_mask_hi, t->river, t->river_scale_km, t->dune_amp);
@@ -1336,6 +1341,14 @@ void render_frame(Renderer *r, const Frame *f) {
     }
 
     prof_mark("composite+fx");
+    /* --x-dist=file: distances of this frame, for the four-as-one study */
+    { const char *q = strstr(GetCommandLineA(), "--x-dist="); static int done;
+      if (q && !done && r->frame_index == 59) { done = 1; char path[260]; int j = 0; q += 9; while (*q && *q != 32 && j < 259) path[j++] = *q++; path[j] = 0;
+        int n = r->w * r->h; float *b = malloc((size_t)n * 16); FILE *o = fopen(path, "wb"); int hd[4] = { r->w, r->h, r->cw, r->ch }; fwrite(hd, 4, 4, o);
+        glBindTexture(GL_TEXTURE_2D, r->t_dist); glGetTexImage(GL_TEXTURE_2D, 0, GL_RED, GL_FLOAT, b); fwrite(b, 4, n, o);
+        glBindTexture(GL_TEXTURE_2D, r->t_hdepth[0][r->hist_idx[0]]); glGetTexImage(GL_TEXTURE_2D, 0, GL_RED, GL_FLOAT, b); fwrite(b, 4, r->cw * r->ch, o);
+        glBindTexture(GL_TEXTURE_2D, r->t_hist[0][r->hist_idx[0]]); glGetTexImage(GL_TEXTURE_2D, 0, GL_ALPHA, GL_FLOAT, b); fwrite(b, 4, r->cw * r->ch, o);
+        fclose(o); free(b); plat_log("DIST written"); } }
     /* --- 7. composite and what goes on top ------------------------------------------ */
     glBindFramebuffer(GL_FRAMEBUFFER, r->f_comp);
     glViewport(0, 0, r->w, r->h);

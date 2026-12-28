@@ -20,7 +20,17 @@ uint thash(int x, int y, uint seed) {
     h = (h ^ (h >> 13u)) * 0xc2b2ae35u;
     return h ^ (h >> 16u);
 }
+#ifdef X_OLDHASH
 float thval(int x, int y, uint s) { return float(thash(x, y, s) >> 8u) * (2.0 / 16777216.0) - 1.0; }
+#else
+// The lattice's random values, kept: 1024 x 1024, tiling, each seed starting
+// somewhere else in it. src/terrain.c reads the same table.
+uniform sampler2D uLattice;
+ivec2 tstart(uint s) { uint h = s * 0x9E3779B9u; h ^= h >> 15u; return ivec2(int(h & 1023u), int((h >> 10u) & 1023u)); }
+// a cell's own random number, 0..1
+float thash2(ivec2 p) { return texelFetch(uLattice, p & 1023, 0).r * 0.5 + 0.5; }
+#define hash2i thash2
+#endif
 
 // Value noise in [-1, 1] and its gradient.
 vec3 tnoised(vec2 p, uint s) {
@@ -29,8 +39,13 @@ vec3 tnoised(vec2 p, uint s) {
     vec2 u = f * f * f * (f * (f * 6.0 - 15.0) + 10.0);
     vec2 du = 30.0 * f * f * (f * (f - 2.0) + 1.0);
     int ix = int(i.x), iy = int(i.y);
+#ifdef X_OLDHASH
     float a = thval(ix, iy, s), b = thval(ix + 1, iy, s);
     float c = thval(ix, iy + 1, s), d = thval(ix + 1, iy + 1, s);
+#else
+    vec4 q = textureGather(uLattice, (vec2((ivec2(ix, iy) + tstart(s)) & 1023) + 1.0) / 1024.0);
+    float a = q.w, b = q.z, c = q.x, d = q.y;
+#endif
     float k1 = b - a, k2 = c - a, k3 = a - b - c + d;
     return vec3(a + k1 * u.x + k2 * u.y + k3 * u.x * u.y,
                 du * vec2(k1 + k3 * u.y, k2 + k3 * u.x));
