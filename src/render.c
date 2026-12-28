@@ -1286,6 +1286,9 @@ static void gy_view(Renderer *r, const Frame *f, vec3 sun) {
 #define PIC_TAKES 2.5f
 static unsigned pic_c[3], pic_d[3], pic_f[3]; static dvec3 pic_eye[3], pic_air[3]; static float pic_time[3], pic_part; static int pic_at, pic_done; static double pic_was = -1.0;
 static int far_on(void) { static int on = -1; if (on < 0) on = strstr(GetCommandLineA(), "--x-far") != NULL; return on; }
+/* A layer is one skin seen from over or under it: it can be a picture from nearer than
+ * towers can, which stand before one another. */
+static void far_hand_over(unsigned p, const Frame *f) { (void)f; if (g_vol_on) u2f(p, "uHandOver", 8500.f, 12500.f); else u2f(p, "uHandOver", 5000.f, 7500.f); }
 static void far_strip(Renderer *r, const Frame *f, unsigned p, int upto) {
     int k = (pic_at + 2) % 3;
     /* It is shown from one turn after now to three: painted from where we shall be
@@ -1295,7 +1298,7 @@ static void far_strip(Renderer *r, const Frame *f, unsigned p, int upto) {
     if (upto <= pic_done) return;
     glUniform3f(loc(p, "uCamWorld"), (float)pic_eye[k].x, (float)pic_eye[k].y, (float)pic_eye[k].z);
     u2f(p, "uAirOffset", (float)pic_air[k].x, (float)pic_air[k].z); u1f(p, "uTime", pic_time[k]);
-    u1f(p, "uPass", 3.f); u1f(p, "uFarOn", 1.f); u2f(p, "uPicSize", (float)PIC_W, (float)PIC_H); glUniform1i(loc(p, "uSteps"), 230);
+    far_hand_over(p, f); u1f(p, "uPass", 3.f); u1f(p, "uFarOn", 1.f); u2f(p, "uPicSize", (float)PIC_W, (float)PIC_H); glUniform1i(loc(p, "uSteps"), 230);
     glBindFramebuffer(GL_FRAMEBUFFER, pic_f[k]); glViewport(0, 0, PIC_W, PIC_H); glEnable(GL_SCISSOR_TEST);
     glScissor(PIC_W / PIC_STRIPS * pic_done, 0, PIC_W / PIC_STRIPS * (upto - pic_done), PIC_H);
     draw_fullscreen(); glDisable(GL_SCISSOR_TEST); pic_done = upto;
@@ -1326,6 +1329,7 @@ static void far_paint(Renderer *r, const Frame *f, unsigned p) {
 }
 static void far_bind(unsigned p, const Frame *f) {
     if (!f) { far_unbind(p); return; }
+    far_hand_over(p, f);
     int a = pic_at, b = (pic_at + 1) % 3; dvec3 here = dv3_sub(f->cam_pos, f->wind_off), ea = dv3_sub(dv3_sub(pic_eye[a], pic_air[a]), here), eb = dv3_sub(dv3_sub(pic_eye[b], pic_air[b]), here);
     tex(p, "uPicA", 16, GL_TEXTURE_2D, pic_c[a]); tex(p, "uPicB", 17, GL_TEXTURE_2D, pic_c[b]); tex(p, "uPicDA", 18, GL_TEXTURE_2D, pic_d[a]); tex(p, "uPicDB", 19, GL_TEXTURE_2D, pic_d[b]);
     glUniform3f(loc(p, "uPicEyeA"), (float)ea.x, (float)ea.y, (float)ea.z); glUniform3f(loc(p, "uPicEyeB"), (float)eb.x, (float)eb.y, (float)eb.z); u1f(p, "uPicMix", pic_part); u1f(p, "uFarOn", 1.f); u2f(p, "uPicSize", (float)PIC_W, (float)PIC_H);

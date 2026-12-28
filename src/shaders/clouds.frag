@@ -48,7 +48,9 @@ uniform float uGlory;           // how much of the pilot's glory to show
 // (After The Graveyard, Copyright (c) 2026 Andrii Kamlyk, MIT License.) Pass 3
 // paints it: nothing nearer than kNear, seen from where the eye was when it was
 // begun. The other passes march only as far as kFar and look the rest up.
-const float kNear = 8500.0, kFar = 12500.0;
+uniform vec2 uHandOver;             // from the near clouds to the picture: begins, ends
+#define kNear uHandOver.x
+#define kFar uHandOver.y
 uniform float uFarOn;
 uniform vec2  uPicSize;
 uniform sampler2D uPicA, uPicB, uPicDA, uPicDB;
