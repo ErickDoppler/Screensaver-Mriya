@@ -27,16 +27,29 @@ One frame, in order (`src/render.c`):
    is worked out per pixel.
 4. **The aircraft**, 4x multisampled so its edges are smooth while its paint
    stays sharp, then folded (colour averaged, distance the nearest sample).
-5. **Clouds.** Raymarched at a fraction of the resolution through two layers
-   and a cirrus shell: Perlin-Worley base noise, Worley detail eroding the
-   edges, a six-tap light march, multiple scattering by Wrenninge's octaves,
-   the powder effect, lightning and the aircraft's own lights inside them.
-   Accumulated over frames with reprojection, then upsampled against depth.
+5. **Clouds.** Raymarched at the resolution of the frame, through two layers
+   and a cirrus shell. Heaps and towers are heads of cloud, twenty to a cloud,
+   splatted into two 512 x 512 x 40 tables of how deep in a head each spot
+   lies, one 46 km across and one 184 km; billows fold their surface, no finer
+   than a pixel can show. Flat layers come from the weather map. A pyramid of
+   where there is cloud at all lets a ray leap over empty air. A six-tap light
+   march, multiple scattering by Wrenninge's octaves, the powder effect,
+   lightning and the aircraft's own lights inside them.
+
+   Far clouds (from about 8.5-12.5 km for heaps, 5-7.5 km for flat layers) are
+   kept in pictures of the whole sky, 6144 x 1024 with distance. One is
+   painted a strip at a time, from where the eye will be when it is shown,
+   while the last two are blended; the faster the eye moves, the sooner it is
+   renewed. `--fresh-clouds` does without them, to compare.
+
+   The tables are refilled a little in every frame beside the ones in use, and
+   swapped when done. They always hold the clouds full grown: when the weather
+   changes, the shader melts and grows them by a threshold, in every frame.
 6. **Composite**, bloom, automatic exposure, a filmic curve, the eye's night
    vision, lens effects, grain.
 
 Automatic quality measures the frame time on the first run and settles the
-render scale, cloud resolution and step count against the budget.
+render scale, sampling and cloud step count against the budget.
 
 ## The aircraft
 
@@ -95,7 +108,9 @@ the thrust left over after drag runs out.
 
 `src/weather.c`: 27 scenarios, each a complete description of the sky, the
 clouds, the air, the precipitation and the ground. A shuffled deck deals
-them. A change takes a minute: the sky's parameters blend, and the ground
+them. A change takes a minute: the sky's parameters blend. Clouds of
+another size or height are never stretched from one into the other: the old
+ones melt away in the first half, the new grow in the second. The ground
 blends by height and land cover between the old terrain and the new (never
 their parameters - a feature 500 km from the origin would slide past at
 kilometres a second as its scale changed). The ground never grows to within

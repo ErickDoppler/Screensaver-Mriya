@@ -43,7 +43,8 @@ The 3D engine and the tooling come from
   arctic day, drizzle, golden sea, stormy sunset and the Himalaya. None repeats
   until all have been shown. A change takes a minute: the sky turns and the
   ground reshapes itself under the aircraft - plains rising into ranges, the
-  sea flooding in - then it holds for five.
+  sea flooding in - while the old clouds melt away where they stand and the
+  new ones grow in their place. Then it holds for five.
 * **The world** is procedural and endless: continents, eroded ridged
   mountains, hills, dunes, rivers, fields, forest, towns that light up at
   night, snow, and sea with sun glitter. The ground is one height function
@@ -81,7 +82,8 @@ The 3D engine and the tooling come from
   world; the flight HUD hangs on the glass ahead, squared to the aircraft
   rather than to your head. Nothing moves the view by itself in a headset, and
   the horizon keeps only a tenth of the aircraft's roll and pitch. Tested on a
-  Quest 2.
+  Quest 2 up to version 1.3.2; the clouds that came with 1.4 have not been
+  tried in a headset yet.
 * **Thirteen cameras**, four views on most: the nose (with a flight HUD), the
   cockpit roof, the spine, the fin top, a wingtip, the side window, the chin,
   behind an engine, between the engines, the tailplane, a chase plane, a
@@ -153,6 +155,10 @@ card and driver, each start-up step, and the frame times. If it cannot start
 its 3D graphics it says so in a message box that names the reason. On a laptop
 with two graphics chips it runs on either; attach the log to an issue if it
 misbehaves on yours.
+
+The first start after installing or updating can sit on a black screen for ten
+seconds or so on Intel graphics, while the driver compiles the shaders. It
+keeps the result, so the next start is quick.
 
 #### Nothing happens on idle
 
@@ -460,6 +466,7 @@ Developer switches (both platforms):
 | `--trace` | log the flight every 15 frames |
 | `--log file.txt` | append diagnostics to a file |
 | `--profile` | log what each pass of the frame costs on the GPU |
+| `--fresh-clouds` | work out the far clouds afresh in every frame instead of keeping them in a picture, to compare the two |
 | `--<setting> <value>` | override any setting, e.g. `--weight 640 --time-scale 10` |
 
 On Windows, launching a `.scr` from Explorer replaces its arguments with
@@ -507,6 +514,8 @@ res/linux/      XScreenSaver settings page
 cmake/          toolchain file + shader embedding script
 tools/          env / build / install scripts, meshpack, livery and icon
                 generators, and test_weather.c, a stress test for the rotation
+tools/testagent/ a small Windows program that runs a build on another PC of
+                yours over the local network, times it and sends back pictures
 docs/           design notes and screenshots
 third_party/    stb_image_write.h (public domain), the OpenXR headers
 ```
@@ -516,7 +525,8 @@ See [docs/DESIGN.md](docs/DESIGN.md) for how it is drawn and flown, and
 
 ## License
 
-MIT for the code. The aircraft model `res/models/Mriya.glb` is included for
+MIT for the code. The way the heaped clouds are built up from heads is
+ported from The Graveyard (MIT, Copyright (c) 2026 Andrii Kamlyk). The aircraft model `res/models/Mriya.glb` is included for
 building the screensaver. Dependencies: SDL3 (zlib), stb (public domain /
 MIT), the OpenXR headers (Apache 2.0, Khronos). Build tools: w64devkit / GCC
 (GPL with runtime exception), CMake (BSD), Ninja (Apache 2.0). Weather data:
