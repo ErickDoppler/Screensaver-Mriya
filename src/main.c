@@ -28,6 +28,7 @@
  */
 #include "app.h"
 #include "platform.h"
+#include "render.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>

@@ -320,7 +320,7 @@ int render_init(Renderer *r, int quality) {
     }
     plat_log("start: compiling shaders");
 
-    const char *C = shader_common_glsl, *A = shader_atmosphere_glsl, *T = shader_terrain_fn_glsl,
+    const char *C = shader_common_glsl, *A = shader_atmosphere_glsl,
                *CL = shader_cloud_fn_glsl;
 
     r->p_trans   = post_program(A, NULL, NULL, shader_lut_transmittance_frag, "transmittance");
@@ -721,7 +721,7 @@ static void set_luts(unsigned p, Renderer *r, int first_unit) {
 static unsigned g_vol[2], g_vol_f, g_vol_p, g_vol_vbo, g_vol_vao; static float g_vol_big = 1.f, g_vol_key[24], g_vol_y0, g_vol_h; static double g_vol_cx[2], g_vol_cz[2];
 static const float VOL_SIZE[2] = { 46080.f, 184320.f };
 typedef struct Head { float x, z, y, r; } Head;
-static Head *g_heads; static int g_nheads, g_cheads; static int g_vol_start[2][VOL_Y + 1];
+static Head *g_heads; static int g_nheads, g_cheads;
 static float vol_rand(int x, int y, int z) { unsigned h = ((unsigned)x * 73856093u) ^ ((unsigned)y * 19349663u) ^ ((unsigned)z * 83492791u); h ^= h >> 13; h *= 0x5bd1e995u; h ^= h >> 15; return (float)(h & 0xffffu) / 65535.f; }
 /* a random wave over a random wave: weather.frag's waves(), for where clouds gather */
 static float vol_waves(double x, double z, double len, float salt) {
